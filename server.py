@@ -23,14 +23,17 @@ __version__ = "0.1.0-dev"
 import base64
 import hashlib
 import hmac
+import html
 import json
 import os
 import re
 import secrets
 import shlex
+import shutil
 import subprocess
 import sys
 import time
+import threading
 import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -90,7 +93,9 @@ def _env(key, default, cast=str):
 CONFIG = {
     "host": _env("PHONE_MCP_HOST", "127.0.0.1"),
     "port": _env("PHONE_MCP_PORT", 8001, int),
-    "readonly": _env("PHONE_MCP_READONLY", "0") in ("1", "true", "yes"),
+    "readonly": _env("PHONE_MCP_READONLY", "1") in ("1", "true", "yes"),
+    "approval_required": _env("PHONE_MCP_APPROVAL_REQUIRED", "1") in ("1", "true", "yes"),
+    "approval_timeout": _env("PHONE_MCP_APPROVAL_TIMEOUT", 120, int),
     "github_readonly": _env("PHONE_MCP_GITHUB_READONLY", "1") in ("1", "true", "yes"),
     "timeout": _env("PHONE_MCP_TIMEOUT", 30, int),
     "max_timeout": _env("PHONE_MCP_MAX_TIMEOUT", 300, int),
@@ -164,7 +169,7 @@ def authorized() -> bool:
     h = request.headers.get("Authorization", "")
     got = h[7:].strip() if h[:7].lower() == "bearer " else ""
     if not got:
-        got = request.headers.get("X-MCP-Token", "") or request.args.get("token", "")
+        got = request.headers.get("X-MCP-Token", "")
     return bool(got) and hmac.compare_digest(got, TOKEN)
 
 
@@ -450,22 +455,17 @@ def t_fs_grep(args):
     return text(cap(out or "(sin coincidencias)", "grep")[0])
 
 
-@tool("fs_delete", "Borra un fichero o directorio (rm -rf). Destructivo: exige confirm=true.",
-      {"path": ("string", "ruta"), "confirm": ("boolean", "true para confirmar", False)},
+@tool("fs_delete", "Borra un fichero o directorio (rm -rf). Requiere aprobacion fisica en el telefono.",
+      {"path": ("string", "ruta")},
       kind="danger", destructive=True)
 def t_fs_delete(args):
     out, rc = sh(f"rm -rf -- {shlex.quote(args['path'])} && echo borrado", 30, root=True)
     return text(f"{args['path']}: {out.strip()} (rc={rc})")
 
 
-@tool("fs_move", "Mueve o renombra. Exige confirm=true si el destino ya existe.",
-      {"src": ("string", "origen"), "dst": ("string", "destino"),
-       "confirm": ("boolean", "sobrescribir", False)}, kind="write")
+@tool("fs_move", "Mueve o renombra. Requiere aprobacion fisica en el telefono.",
+      {"src": ("string", "origen"), "dst": ("string", "destino")}, kind="write")
 def t_fs_move(args):
-    exists, _ = sh(f"test -e {shlex.quote(args['dst'])} && echo y || echo n", 10, root=True)
-    if exists.strip() == "y" and not truthy(args.get("confirm")):
-        return text(f"destino existe: {args['dst']}. Repite con confirm=true para sobrescribir.",
-                    isError=True)
     out, rc = sh(f"mv {shlex.quote(args['src'])} {shlex.quote(args['dst'])} && echo movido", 25, root=True)
     return text(f"{out.strip()} rc={rc}")
 
@@ -926,8 +926,8 @@ def t_app_kill(args):
     return text(f"force-stop rc={rc} {out.strip()}")
 
 
-@tool("app_clear_data", "Borra los datos de una app (pm clear). IRREVERSIBLE: confirm=true.",
-      {"pkg": ("string", "paquete"), "confirm": ("boolean", "confirmar", False)},
+@tool("app_clear_data", "Borra los datos de una app (pm clear). IRREVERSIBLE: requiere aprobacion fisica en el telefono.",
+      {"pkg": ("string", "paquete")},
       kind="danger", destructive=True)
 def t_app_clear(args):
     out, rc = sh(f"pm clear {shlex.quote(args['pkg'])}", 30, root=True)
@@ -1254,18 +1254,17 @@ def t_prop(args):
     return text(out.strip() or "(vacia)")
 
 
-@tool("settings_put", "Escribe en Settings.System/Secure/Global. Exige confirm=true.",
+@tool("settings_put", "Escribe en Settings.System/Secure/Global. Requiere aprobacion fisica en el telefono.",
       {"uri": ("string", "system|secure|global"), "key": ("string", "p.ej. screen_brightness"),
-       "value": ("string", "valor"), "confirm": ("boolean", "", False)}, kind="danger", destructive=True)
+       "value": ("string", "valor")}, kind="danger", destructive=True)
 def t_settings_put(args):
     out, rc = sh(f"settings put {args['uri']} {shlex.quote(args['key'])} {shlex.quote(args['value'])} "
                  f"&& settings get {args['uri']} {shlex.quote(args['key'])}", 25, root=True)
     return text(f"rc={rc} ahora={out.strip()}")
 
 
-@tool("svc", "Interruptores del sistema: wifi/datos/bt/volumen-mute/airplane.",
-      {"what": ("string", "wifi|data|bluetooth|mute|airplane"), "on": ("boolean", "apagar o encender", True),
-       "confirm": ("boolean", "", False)}, kind="danger", destructive=True)
+@tool("svc", "Interruptores del sistema: wifi/datos/bt/volumen-mute/airplane. Requiere aprobacion fisica en el telefono.",
+      {"what": ("string", "wifi|data|bluetooth|mute|airplane"), "on": ("boolean", "apagar o encender", True)}, kind="danger", destructive=True)
 def t_svc(args):
     w = re.sub(r"[^a-z]", "", str(args.get("what") or "").lower())
     if w == "airplane":
@@ -1360,7 +1359,7 @@ def t_help(_):
         "- Captura: screenshot. Interfaz: ui_tree. Controles disponibles segun permisos.\n"
         "- Android se consulta y controla mediante ADB; requiere exactamente un dispositivo autorizado.\n"
         "- shell y spawn ejecutan como el usuario Termux; root sigue deshabilitado (PHONE_MCP_ALLOW_ROOT=0).\n"
-        "- Operaciones destructivas requieren confirm=true; revisa el objetivo antes de confirmar.\n"
+        "- Las acciones de escritura, shell y destructivas requieren aprobacion fisica en el telefono.\n"
         "- Salidas grandes: ~/Zmux/spill/; leer con fs_read y offset.\n"
         "- No compartas la URL publica ni el token de autenticacion.\n"
     )
@@ -1391,6 +1390,8 @@ from flask import Flask, jsonify, request, Response  # noqa: E402  (tras helpers
 
 app = Flask(__name__)
 SESSIONS = set()
+APPROVAL_PENDING = {}
+APPROVAL_LOCK = threading.Lock()
 
 # Isolated AI-to-AI collaboration endpoint. It does not expose phone-control tools.
 COLLAB_DIR = ROOT / "collab"
@@ -1411,9 +1412,6 @@ for _role in ("chatgpt", "claude"):
 def collab_identity():
     h = request.headers.get("Authorization", "")
     got = h[7:].strip() if h[:7].lower() == "bearer " else request.headers.get("X-MCP-Token", "")
-    # Optional query-string authentication for MCP clients that cannot set headers.
-    if not got:
-        got = request.args.get("token", "")
     for role, token_value in COLLAB_TOKENS.items():
         if got and hmac.compare_digest(got, token_value): return role
     return None
@@ -1475,6 +1473,11 @@ def guard():
         if not collab_identity():
             return jsonify({"jsonrpc": "2.0", "error": {"code": -32001, "message": "Unauthorized collaboration token"}, "id": None}), 401
         return None
+    if request.path.startswith("/_approve"):
+        allowed_hosts = {f"127.0.0.1:{CONFIG['port']}", f"localhost:{CONFIG['port']}"}
+        if request.remote_addr in ("127.0.0.1", "::1") and request.host in allowed_hosts:
+            return None
+        return jsonify({"error": "not found"}), 404
     if request.path in ("/health", "/"):
         return None
     if not authorized():
@@ -1485,6 +1488,82 @@ def guard():
 
 def err(rid, code, msg):
     return jsonify({"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": msg}}), 200
+
+
+@app.route("/_approve", methods=["GET"])
+def approval_page():
+    # The challenge is carried only in the URL fragment, never in HTTP logs.
+    page = r'''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Zmux approval</title><style>body{font:16px system-ui;margin:0;padding:20px;background:#101318;color:#f2f4f8}main{max-width:680px;margin:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#202630;padding:14px;border-radius:10px}button{font:600 17px system-ui;padding:14px 22px;border:0;border-radius:9px;margin:12px 10px 0 0}#yes{background:#237a48;color:white}#no{background:#8e3030;color:white}small{color:#b8c0cc}</style></head><body><main><h2>Zmux action approval</h2><p id="status">Loading approval request…</p><section id="details" hidden><h3 id="tool"></h3><pre id="args"></pre><small>Approve only if you personally requested this exact operation. This approval applies once.</small><div><button id="yes">Approve</button><button id="no">Reject</button></div></section></main><script>
+(async()=>{const token=location.hash.slice(1);history.replaceState(null,"",location.pathname);const status=document.getElementById('status');if(!token){status.textContent='Missing approval challenge. Close this page.';return;}let d;try{let r=await fetch('/_approve/details',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});d=await r.json();if(!r.ok)throw Error(d.error||'Expired');}catch(e){status.textContent='Approval unavailable: '+e.message;return;}document.getElementById('tool').textContent='Tool: '+d.tool;document.getElementById('args').textContent=d.args;document.getElementById('details').hidden=false;status.textContent='Review the exact operation below.';async function answer(action){document.getElementById('yes').disabled=true;document.getElementById('no').disabled=true;try{let r=await fetch('/_approve/respond',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,action})});let x=await r.json();if(!r.ok)throw Error(x.error||'Request failed');status.textContent=action==='approve'?'Approved. Return to the assistant.':'Rejected. Nothing was executed.';document.getElementById('details').hidden=true;}catch(e){status.textContent='Could not submit decision: '+e.message;document.getElementById('yes').disabled=false;document.getElementById('no').disabled=false;}}document.getElementById('yes').onclick=()=>answer('approve');document.getElementById('no').onclick=()=>answer('reject');})();
+</script></body></html>'''
+    response = Response(page, mimetype="text/html")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@app.route("/_approve/details", methods=["POST"])
+def approval_details():
+    token = str((request.get_json(silent=True) or {}).get("token", ""))
+    with APPROVAL_LOCK:
+        item = APPROVAL_PENDING.get(token)
+        if not item or item["expires"] < time.time() or item["result"] is not None:
+            return jsonify({"error": "Approval challenge is invalid, expired, or already used."}), 410
+        return jsonify({"tool": item["tool"], "args": item["detail"]}), 200, {"Cache-Control": "no-store"}
+
+
+@app.route("/_approve/respond", methods=["POST"])
+def approval_respond():
+    data = request.get_json(silent=True) or {}
+    token, action = str(data.get("token", "")), str(data.get("action", ""))
+    if action not in ("approve", "reject"):
+        return jsonify({"error": "Invalid decision."}), 400
+    with APPROVAL_LOCK:
+        item = APPROVAL_PENDING.get(token)
+        if not item or item["expires"] < time.time() or item["result"] is not None:
+            return jsonify({"error": "Approval challenge is invalid, expired, or already used."}), 410
+        item["result"] = action == "approve"
+        item["event"].set()
+    return jsonify({"ok": True}), 200, {"Cache-Control": "no-store"}
+
+
+def phone_approval(tool_name, args, timeout=120):
+    """Require a one-time decision in the phone's local browser; fail closed."""
+    safe = {}
+    for key, value in (args or {}).items():
+        if re.search(r"token|password|secret|credential", str(key), re.I):
+            safe[key] = "<redacted>"
+        else:
+            safe[key] = value
+    detail = json.dumps(safe, ensure_ascii=False, indent=2, default=str)
+    # Large repository file updates must remain fully reviewable in the browser.
+    # Bound the payload to avoid unbounded memory use on the phone.
+    if len(detail) > 150000:
+        return False
+    challenge = secrets.token_urlsafe(32)
+    wait_seconds = max(15, min(int(timeout), 180))
+    item = {"tool": str(tool_name), "detail": detail, "event": threading.Event(),
+            "result": None, "expires": time.time() + wait_seconds}
+    with APPROVAL_LOCK:
+        if len(APPROVAL_PENDING) >= 8:
+            return False
+        APPROVAL_PENDING[challenge] = item
+    url = f"http://127.0.0.1:{CONFIG['port']}/_approve#{challenge}"
+    try:
+        opened = subprocess.run(
+            ["am", "start", "-a", "android.intent.action.VIEW", "-d", url],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        if opened.returncode != 0:
+            return False
+        item["event"].wait(wait_seconds)
+        return item["result"] is True
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    finally:
+        with APPROVAL_LOCK:
+            APPROVAL_PENDING.pop(challenge, None)
 
 
 def dispatch_tool(name, args):
@@ -1499,10 +1578,6 @@ def dispatch_tool(name, args):
         return {"content": [{"type": "text",
                              "text": f"'{name}' esta bloqueada: GitHub permanece en modo solo lectura"}],
                 "isError": True}
-    if t.destructive and not truthy((args or {}).get("confirm")):
-        return {"content": [{"type": "text", "text":
-                             f"'{name}' es destructiva: vuelve a llamarla con confirm=true "
-                             f"despues de verificar la ruta/paquete exactos."}], "isError": True}
     # aplicar defaults
     full = dict(args or {})
     for pname, entry in t.schema["properties"].items():
@@ -1511,6 +1586,11 @@ def dispatch_tool(name, args):
     missing = [r for r in t.schema.get("required", []) if r not in full]
     if missing:
         raise ValueError(f"Faltan parametros obligatorios: {missing}")
+    if CONFIG["approval_required"] and (t.kind in ("write", "danger", "run") or t.destructive):
+        if not phone_approval(name, full, timeout=CONFIG["approval_timeout"]):
+            return {"content": [{"type": "text", "text":
+                                 "Accion bloqueada: no hubo aprobacion fisica en el telefono. "
+                                 "No se ejecuto nada."}], "isError": True}
     res = t.fn(full)
     if isinstance(res, str):
         res = {"content": [{"type": "text", "text": res}]}
@@ -1626,7 +1706,8 @@ def health():
                     "readonly": CONFIG["readonly"], "allow_root": CONFIG["allow_root"],
                     "port": CONFIG["port"], "pid": os.getpid(),
                     "auth_required": CONFIG["auth_required"],
-                    "auth_configured": bool(TOKEN)})
+                    "auth_configured": bool(TOKEN),
+                    "approval_required": CONFIG["approval_required"]})
 
 
 @app.route("/")
@@ -1634,7 +1715,6 @@ def index():
     acceso = ("<b>SIN AUTORIZACION</b> (PHONE_MCP_AUTH=0)" if not CONFIG["auth_required"]
               else "con <code>Authorization: Bearer &lt;token&gt;</code>")
     return (f"<h1>Zmux</h1><p>Endpoint MCP: <code>POST /mcp</code> {acceso}.</p>"
-            "(MJPEG; si hay auth, anade <code>?token=...</code>).</p>"
             f"<p>{len(TOOLS)} tools, modo "
             f"{'READONLY' if CONFIG['readonly'] else 'completo'}.</p>")
 
