@@ -7,13 +7,31 @@ import server
 class SafeDefaultsTests(unittest.TestCase):
     def test_safe_defaults(self):
         self.assertTrue(server.CONFIG["auth_required"])
-        self.assertTrue(server.CONFIG["readonly"])
+        self.assertFalse(server.CONFIG["readonly"], "core install should enable Termux read/write")
+        self.assertTrue(server.CONFIG["github_readonly"], "GitHub mutations stay separately blocked")
         self.assertFalse(server.CONFIG["allow_root"])
 
     def test_shell_and_background_tools_are_run_class(self):
         for name in ("shell", "termux_exec", "spawn", "termux_background"):
             with self.subTest(tool=name):
                 self.assertEqual(server.TOOLS[name].kind, "run")
+
+    def test_core_mode_allows_termux_shell_tools(self):
+        old = server.CONFIG["readonly"]
+        server.CONFIG["readonly"] = False
+        try:
+            # Dispatch classification only: replace handlers to avoid running commands.
+            names = ("shell", "termux_exec", "spawn", "termux_background")
+            originals = {name: server.TOOLS[name].fn for name in names}
+            try:
+                for name in names:
+                    server.TOOLS[name].fn = lambda args: server.text("allowed")
+                    result = server.dispatch_tool(name, {"cmd": "echo test"})
+                    self.assertFalse(result["isError"])
+            finally:
+                for name, fn in originals.items(): server.TOOLS[name].fn = fn
+        finally:
+            server.CONFIG["readonly"] = old
 
     def test_readonly_blocks_shell_and_background_tools(self):
         old = server.CONFIG["readonly"]
@@ -51,6 +69,19 @@ class SafeDefaultsTests(unittest.TestCase):
         for name in expected:
             with self.subTest(tool=name):
                 self.assertEqual(server.TOOLS[name].kind, "write")
+
+    def test_github_mutations_stay_blocked_in_core_readwrite_mode(self):
+        old_readonly = server.CONFIG["readonly"]
+        old_github = server.CONFIG["github_readonly"]
+        server.CONFIG["readonly"] = False
+        server.CONFIG["github_readonly"] = True
+        try:
+            result = server.dispatch_tool("github_put_file", {})
+            self.assertTrue(result["isError"])
+            self.assertIn("GitHub", result["content"][0]["text"])
+        finally:
+            server.CONFIG["readonly"] = old_readonly
+            server.CONFIG["github_readonly"] = old_github
 
     def test_github_mutations_are_blocked_in_readonly_mode(self):
         old = server.CONFIG["readonly"]
