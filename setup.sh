@@ -64,7 +64,6 @@ esac
 
 [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && ((PORT >= 1 && PORT <= 65535)) || die "Invalid port: $PORT"
 command -v python3 >/dev/null 2>&1 || die "Python 3 is required. Install it with: pkg install python"
-command -v curl >/dev/null 2>&1 || die "curl is required. Install it with: pkg install curl"
 if ! python3 -c 'import flask' >/dev/null 2>&1; then
   say "Installing the lightweight Flask dependency"
   python3 -m pip --version >/dev/null 2>&1 || pkg install -y python-pip
@@ -78,8 +77,46 @@ STAGE="$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/zmux-install.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 
 say "Downloading Zmux from $REPO@$BRANCH"
-curl -fsSL --retry 3 --retry-delay 1 "$RAW/server.py" -o "$STAGE/server.py" || die "Could not download server.py"
-curl -fsSL --retry 3 --retry-delay 1 "$RAW/github_mcp.py" -o "$STAGE/github_mcp.py" || die "Could not download github_mcp.py"
+python3 - "$REPO" "$BRANCH" "$RAW" "$STAGE" <<'PYDOWNLOAD' || die "Could not download Zmux sources; check repository access and ~/.config/zmux/github.token"
+from pathlib import Path
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+import os, stat, sys
+
+repo, branch, raw_base, stage = sys.argv[1:]
+stage = Path(stage)
+token_path = Path.home() / ".config/zmux/github.token"
+token = os.environ.get("ZMUX_GITHUB_TOKEN", "").strip()
+if not token and token_path.is_file():
+    mode = stat.S_IMODE(token_path.stat().st_mode)
+    if mode & 0o077:
+        raise SystemExit("GitHub token file permissions are too open; run chmod 600 ~/.config/zmux/github.token")
+    token = token_path.read_text().strip()
+
+for filename in ("server.py", "github_mcp.py"):
+    if token:
+        url = f"https://api.github.com/repos/{repo}/contents/{filename}?ref={branch}"
+        headers = {"Accept": "application/vnd.github.raw", "X-GitHub-Api-Version": "2022-11-28", "Authorization": f"Bearer {token}"}
+    else:
+        url = f"{raw_base.rstrip('/')}/{filename}"
+        headers = {"User-Agent": "Zmux-Termux-Installer"}
+    request = Request(url, headers=headers)
+    try:
+        with urlopen(request, timeout=30) as response:
+            data = response.read(2 * 1024 * 1024 + 1)
+        if len(data) > 2 * 1024 * 1024:
+            raise SystemExit(f"{filename} exceeds the 2 MiB installer limit")
+        if not data:
+            raise SystemExit(f"{filename} downloaded empty")
+        (stage / filename).write_bytes(data)
+        print(f"Downloaded {filename} ({len(data)} bytes)")
+    except HTTPError as exc:
+        if exc.code == 404 and not token:
+            raise SystemExit(f"{filename}: repository is private or file does not exist; save a fine-grained token to ~/.config/zmux/github.token")
+        raise SystemExit(f"{filename}: GitHub returned HTTP {exc.code}")
+    except (URLError, TimeoutError) as exc:
+        raise SystemExit(f"{filename}: network error ({type(exc).__name__})")
+PYDOWNLOAD
 python3 -m py_compile "$STAGE/server.py" "$STAGE/github_mcp.py" || die "Downloaded Python files failed compilation"
 
 if [[ -f "$SERVER" ]]; then
