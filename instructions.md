@@ -15,7 +15,7 @@
 - **Initial implementation audit:** https://github.com/hahaigotitfirst-glitch/termux-remote-ai/blob/main/docs/INITIAL-AUDIT.md
 - **Upstream project used as a code lineage reference:** https://github.com/jhonneiber/termux-phone-mcp
 
-The Zmux repository may be private. The user must have repository access. Do not assume that an unauthenticated raw GitHub URL can read a private repository. Do not attempt to bypass repository permissions. If the user cannot access the repository, explain that they need to be granted access or use an authorized local checkout.
+The Zmux repository is public. Users do not need a GitHub token to download or install it. The optional GitHub API integration uses a separate fine-grained, read-only token.
 
 ## 2. Your role as the AI assistant
 
@@ -27,7 +27,7 @@ Before running commands:
 2. Establish whether the user wants a fresh installation, an update, a repair, or only a connection guide. Do not treat those as interchangeable.
 3. Inspect the existing Termux environment before changing it.
 4. Explain any meaningful permission or network exposure before enabling it.
-5. Ask for explicit approval before consequential changes, including creating a public Zrok share, stopping an existing share, replacing an existing installation, or changing an existing MCP configuration. The user has requested Termux read/write as the core installation mode; explain that shell commands run with normal Termux-user permissions.
+5. Ask for explicit approval before consequential changes, including creating a public Zrok share, stopping an existing share, replacing an existing installation, or changing an existing MCP configuration. The installer is read-only by default. The user must explicitly choose --enable-control to enable shell/run and write tools; every such operation requires a one-time local-browser approval page on the phone.
 6. After each major stage, verify the result and report what was actually verified. Do not claim success merely because a command was issued.
 
 Do not make the user repeat facts already established in the current conversation or available from reliable project/device context. Do not repeatedly request screenshots or copied logs if direct inspection tools are available.
@@ -36,7 +36,7 @@ Do not make the user repeat facts already established in the current conversatio
 
 The first goal is a working AI-to-Termux connection as early as possible. Do not make Android Wireless debugging, ADB installation, device pairing, screenshots, or UI controls prerequisites for the first installation.
 
-**Stage 1 — Core Termux access (do this first):** install the MCP server and Flask dependency, start the authenticated local service, connect the AI assistant through its supported network route, and verify shell command execution plus filesystem read/write. The core install does not require `android-tools`, `adb pair`, `adb connect`, or a Zrok setup change. The installer defaults to Termux read/write so users can complete the useful connection before configuring phone controls. GitHub write actions remain separately blocked by default; root remains disabled.
+**Stage 1 — Core Termux access (do this first):** install the MCP server and Flask dependency, start the authenticated local service, connect the AI assistant through its supported network route, and verify shell command execution plus filesystem read/write. The core install does not require `android-tools`, `adb pair`, `adb connect`, or a Zrok setup change. The installer defaults to read-only mode. The user can explicitly opt into Termux shell/run and write tools with --enable-control. Physical phone approval remains mandatory for every shell/run, write, and destructive operation. GitHub write actions remain blocked; root remains disabled.
 
 **Stage 2 — Android controls (optional, later):** only when the user wants phone screenshots, UI hierarchy, taps, swipes, app operations, or device diagnostics, install `android-tools`, enable Android Wireless debugging, pair, connect, and verify exactly one authorized device. Do not delay Stage 1 for this.
 
@@ -63,7 +63,7 @@ Do not describe these components as one command or imply that the installer perf
 - **Do not assume old patches are present.** A pre-existing `~/phone-mcp/server.py` may contain user-specific changes that differ from the repository's current `server.py`. Compare versions, hashes, and relevant patch behavior before claiming compatibility. Never silently replace the working copy.
 - **Use the correct launcher.** The Zmux installer creates `~/zmux-start.sh` and `~/zmux-stop.sh`. A pre-existing `~/go.sh` may start another runtime, such as `~/phone-mcp/server.py`. Inspect a launcher before using it. Do not assume `go.sh` starts Zmux.
 - **Keep the default network boundary.** The intended safe default is host `127.0.0.1`, bearer authentication enabled, and root execution disabled. Do not change the listener to `0.0.0.0` or another externally reachable interface as a shortcut.
-- **Understand core permissions.** The installer defaults to Termux read/write and shell/run access so the AI can actually work in Termux. Commands run as the normal Termux app user; they are not a sandbox. Root remains disabled. GitHub write tools are independently blocked by `PHONE_MCP_GITHUB_READONLY=1`. Use `--readonly` for inspection-only mode. Destructive filesystem deletion still requires `confirm=true`.
+- **Understand core permissions.** The installer defaults to read-only mode. --enable-control explicitly enables Termux shell/run and write tools. Every shell/run, write, and destructive operation requires a separate one-time local-browser approval page on the phone; an AI-supplied confirm=true is never accepted as approval. Commands still run as the normal Termux app user and are not sandboxed. Root remains disabled. GitHub writes are independently blocked.
 - **Root stays disabled.** Do not enable root execution or recommend rooting the phone as part of ordinary setup.
 - **Protect credentials.** Never ask the user to paste a GitHub token, Zmux bearer token, Zrok token, password, pairing code, or OAuth secret into chat. Never print them in logs, tool output, screenshots, or a Git commit. If a secret is accidentally exposed, advise revoking/rotating it.
 - **Keep credential files private.** The GitHub token file should be `~/.config/zmux/github.token` with permissions `600`. Zmux runtime/config directories should remain private to the Termux user. Do not upload tokens, `config.env`, generated server tokens, logs, screenshots, or device-specific state to GitHub.
@@ -79,7 +79,7 @@ First inspect rather than immediately install. Determine:
 - Is Python 3 available (`python3 --version`)?
 - Is `curl` available if the user needs the README's HTTP/bootstrap examples?
 - Do not require ADB for Stage 1. ADB presence is only relevant if the user is proceeding to the optional Android-controls stage.
-- Is the GitHub token file present, readable by the Termux user, and restricted to mode `600`? Check its existence and permissions only; never print its contents.
+- Only if the optional GitHub API extension is being configured, check whether the GitHub token file exists and has mode 600. It is not required for installation. Never print its contents.
 - Does `~/phone-mcp` already exist? If so, record that it is a separate installation and preserve it.
 - Does `~/.local/share/zmux` already exist? If so, determine whether this is an update or repair. The installer makes timestamped backups of existing `server.py` and `github_mcp.py` files in that runtime directory before replacing them, but still inspect the current configuration and state first.
 - Is port `8001` already in use? If it is, identify the owning process before choosing another port. Do not kill an unknown process just to make the installer succeed.
@@ -101,23 +101,13 @@ fi
 
 Do not run `cat` on credential files. Do not paste secrets into environment-variable assignments shown in chat or shell history.
 
-## 7. Prepare GitHub access for the private repository
+## 7. Optional GitHub API integration
 
-The installer needs to retrieve repository source files. For a private repository, it uses a fine-grained GitHub personal access token. The preferred local file is:
+The repository is public. The installer downloads setup.sh, server.py, and github_mcp.py without a GitHub token. Do not request or require a GitHub token just to install Zmux.
 
-```text
-~/.config/zmux/github.token
-```
+Only the optional GitHub API extension needs a fine-grained token. Store it locally at ~/.config/zmux/github.token with permissions 600, or use ZMUX_GITHUB_TOKEN in the Termux environment. Never print the token or send it to the AI assistant.
 
-The token must be stored on the phone, not sent to the AI assistant. If the user already has a valid local token, verify only that the file exists and has restrictive permissions. If permissions are too broad, use:
-
-```bash
-chmod 600 ~/.config/zmux/github.token
-```
-
-If the token does not exist, explain that the user must create a fine-grained token scoped only to the `hahaigotitfirst-glitch/termux-remote-ai` repository. For the initial installer download, grant only **Metadata: read-only** and **Contents: read-only**. GitHub mutation tools remain blocked by `PHONE_MCP_GITHUB_READONLY=1`; do not grant GitHub write permissions just to enable Termux filesystem writes. If a later GitHub-write stage is intentionally introduced, grant only the matching repository-scoped write permissions then. Do not grant organization-wide or all-repository access. Do not invent a token value or request it in chat.
-
-The installer checks `ZMUX_GITHUB_TOKEN` first, then the local token file. Prefer the file so the token is not exposed in command history. If the file is absent or invalid, stop and resolve authentication locally. Do not switch to an unauthenticated download path and claim that it worked for a private repository.
+Create the token with access restricted to the single Zmux repository and only Metadata: read-only plus Contents: read-only. Do not grant any GitHub write permissions. The server blocks GitHub mutation tools, and the extension rejects non-GET/HEAD HTTP methods. Keep the credential read-only at GitHub itself because shell commands run as the Termux app user and can read files accessible to that user. A local read-only flag alone cannot protect a write-scoped token from direct use by an approved shell command.
 
 ## 8. Install required Termux packages
 
@@ -125,7 +115,7 @@ Only install packages that are missing. For the first Termux-only stage, the cor
 
 ```bash
 pkg update
-pkg install python curl
+pkg install python curl termux-api termux-api
 ```
 
 Do not install `android-tools` yet. The installer checks for Flask and attempts to install it with Python pip if it is missing. Do not separately install a large collection of packages without a demonstrated need. If package installation fails, capture the exact error without exposing credentials and diagnose it before continuing.
@@ -165,39 +155,15 @@ ADB pairing and connection are distinct from Zrok. ADB connects Termux to the An
 
 ## 10. Download and run the installer safely
 
-Use the bootstrap procedure documented in the repository README. It reads the local GitHub token file and requests the raw `setup.sh` content through the authenticated GitHub Contents API. It writes the installer to a temporary file, runs it with Bash, and removes the temporary file afterward. Read the current README bootstrap before executing it; do not silently substitute a different URL, repository, branch, or token-handling method.
+The repository is public. No GitHub token is needed to install Zmux. From Termux, download the current installer and run it:
 
-The installer's basic syntax is:
+    curl -fsSL https://raw.githubusercontent.com/hahaigotitfirst-glitch/termux-remote-ai/main/setup.sh -o setup.sh
+    bash setup.sh
 
-```bash
-bash setup.sh [options]
-```
+The default installation is read-only. If the user explicitly chooses full Termux shell/run and write access, run bash setup.sh --enable-control after confirming Android’s `am` command is available; the approval flow opens a loopback-only page in the phone browser and does not require Termux:API. If the user explicitly chooses GitHub mutation tools, add --enable-github-writes; the installer checks for Android’s `am` command. Physical phone approval remains mandatory for both modes. Every shell/run, write, and destructive action still requires a separate local-browser physical approval. The GitHub extension token is optional and must be read-only at GitHub.
 
-Supported options:
+The installer downloads server.py and github_mcp.py, compiles them, and runs the embedded exact 57-tool Termux-MCP patch gate before replacing installed files. It writes a loopback-only, bearer-authenticated configuration with read-only and phone approval enabled by default, GitHub mutations blocked by default (enable explicitly with --enable-github-writes), and root disabled. It creates the managed start/stop launchers and does not modify ~/phone-mcp or create a tunnel.
 
-- `--no-start` — install/update the files but do not start the server immediately.
-- `--readonly` — use inspection-only mode; disables shell/run and write tools.
-- `--enable-control` — legacy alias; enables Termux shell/run and write tools (the default core mode).
-- `--port PORT` — select a local HTTP port. The default is `8001`.
-- `--help` — show the installer's own help.
-
-For the normal first installation, use the default mode and let the service start. This gives the user Termux shell and filesystem read/write without waiting for ADB setup. Explain that shell tools are not sandboxed; they run with the Termux app user's permissions. Use `--readonly --no-start` only when the user explicitly wants an inspection-only installation.
-
-The installer performs these actions:
-
-1. Verifies it is running inside Termux.
-2. Validates the requested port and checks for Python 3.
-3. Installs Flask if the Python environment does not already provide it.
-4. Creates the runtime directory and private subdirectories under `~/.local/share/zmux` by default.
-5. Downloads `server.py` and `github_mcp.py` from the selected repository and branch. It uses the authenticated GitHub API when a token is available; otherwise it attempts raw GitHub downloads, which will not work for a private repository without access.
-6. Compiles the downloaded Python files to catch syntax errors before installing them.
-7. Backs up existing `server.py` and `github_mcp.py` in the Zmux runtime directory, then installs the new copies with restrictive file permissions.
-8. Writes `config.env` with host `127.0.0.1`, the chosen port, bearer authentication enabled, Termux read/write enabled by default, GitHub writes separately blocked, and root execution disabled.
-9. Creates `~/zmux-start.sh` and `~/zmux-stop.sh` with restrictive permissions.
-10. Runs the Termux-MCP patch integration gate before replacing installed runtime files. The gate checks that the downloaded server includes ADB-backed device access, shell and background-job tools, filesystem operations, MCP dispatch, correct read-only classifications, and GitHub extension registration. It aborts before replacing runtime files if a required capability is missing or has the wrong permission classification.
-11. Starts the server unless `--no-start` was supplied.
-
-Important: the patch set is integrated into the repository’s `server.py`, and `setup.sh` validates it before installation. It does not copy arbitrary local changes from another Termux MCP directory. The first-stage Termux shell and filesystem tools work without ADB. The current optional screenshot implementation uses binary ADB `exec-out screencap -p`, with optional FFmpeg/Netpbm optimization when those packages are installed. A separate earlier Scrcpy-frame screenshot-fast experiment and an AMS/scrcpy bridge (`android_mcp_tools` / `android_mcp_call`) belonged to other project paths, not this 57-tool `server.py`. Their source directories are not present in the current Termux workspace, so neither integration is included in this installer; do not claim either is installed. It does not pair ADB, run `adb connect`, configure the AI client's MCP connection, or create a Zrok share. These are separate stages.
 
 ## 11. Verify the installed files and configuration
 
@@ -225,12 +191,13 @@ The expected configuration values are:
 PHONE_MCP_HOST=127.0.0.1
 PHONE_MCP_PORT=8001
 PHONE_MCP_AUTH=1
-PHONE_MCP_READONLY=0
+PHONE_MCP_READONLY=1
+PHONE_MCP_APPROVAL_REQUIRED=1
 PHONE_MCP_GITHUB_READONLY=1
 PHONE_MCP_ALLOW_ROOT=0
 ```
 
-The port may differ if the user chose `--port` or `ZMUX_PORT`. The normal core value is `PHONE_MCP_READONLY=0` (Termux read/write). `PHONE_MCP_GITHUB_READONLY=1` keeps GitHub mutations blocked independently. `--readonly` changes the core value to `1`. Do not paste the entire config file into chat if it contains any user-added secret or sensitive value. Inspect only the required keys and redact anything else.
+The port may differ if the user chose --port or ZMUX_PORT. The default is PHONE_MCP_READONLY=1 (read-only). --enable-control explicitly sets it to 0. PHONE_MCP_APPROVAL_REQUIRED=1 requires physical confirmation on the phone for shell/run/write actions. PHONE_MCP_GITHUB_READONLY=1 keeps GitHub mutations blocked independently; set it to 0 only when GitHub write tools are deliberately enabled and the local-browser physical approval page is available. Do not paste the entire config file into chat.
 
 The Zmux server bearer token is generated on first server start and stored at:
 
@@ -290,7 +257,7 @@ Authorization: Bearer <ZMUX_SERVER_TOKEN>
 
 The placeholder above is not a real token. Obtain the token locally from the protected token file only through a secure client-configuration process. Never paste the token into a normal chat message. Avoid putting it in a command-line argument, URL query string, screenshot, shared log, or shell history. If the AI assistant is cloud-hosted, `127.0.0.1` refers to the cloud environment, not the Android phone. A local-only URL will not magically become reachable from a remote service.
 
-For Stage 1, verify the local server, the AI client connection, authentication, tool discovery, a harmless shell command, and a filesystem read/write test in a temporary test directory. Do not start ADB setup until these work. Before declaring the core setup complete, verify all of the following independently:
+For Stage 1, verify the local server, AI client connection, authentication, tool discovery, and read-only behavior. If control was enabled, test a harmless shell command and temporary filesystem write only after physical approval.
 
 - The Zmux server process is running.
 - The local health endpoint responds.
@@ -344,9 +311,9 @@ If the user only wants local access, skip this entire section's live operations.
 
 The extension's credential is read from `~/.config/zmux/github.token` or, if configured, `ZMUX_GITHUB_TOKEN`. The token is not the Zmux bearer token. The extension includes tools for repository status and metadata, browsing and reading files, branches and commits, pull requests, issues and comments, releases, and GitHub Actions workflows/runs/dispatch. The exact available tools should be confirmed from the running server rather than assumed from an old list.
 
-GitHub mutation tools are blocked independently by `PHONE_MCP_GITHUB_READONLY=1`, even when Termux shell and filesystem writes are enabled. Keep GitHub writes separate; do not weaken this setting just to enable Termux access. Keep the GitHub token scoped to this repository and to the permissions needed for the chosen actions. Never ask the user to paste it into chat.
+GitHub mutation tools are blocked independently by `PHONE_MCP_GITHUB_READONLY=1`, even when Termux shell and filesystem writes are enabled. Keep GitHub writes separate; enable them only with explicit intent, a narrowly scoped PAT, and working local-browser physical approval. Keep the GitHub token scoped to this repository and to the permissions needed for the chosen actions. Never ask the user to paste it into chat.
 
-When modifying repository files, preserve unrelated user changes. Inspect diffs, run applicable tests, check syntax, and verify the published GitHub contents. Do not perform force pushes or rewrite history unless the user explicitly asks and approves the exact plan. Prefer the project's established authenticated GitHub API workflow if local Git history is unrelated to the remote branch.
+When modifying repository files, preserve unrelated user changes. Inspect diffs, run applicable tests, check syntax, and verify published GitHub contents. Never force-push or overwrite newer remote work. If local Git history is unrelated to remote main, preserve a backup and use remote main as the base.
 
 ## 16. Troubleshooting guide
 
@@ -365,9 +332,9 @@ When modifying repository files, preserve unrelated user changes. Inspect diffs,
 
 **GitHub download returns 404 or 403**
 
-- Confirm the repository is private and the user has access.
+- Confirm the public repository URL and branch are correct.
 - Check only the token file's existence and mode; do not print its value.
-- A 404 may mean private repository access is missing, the path/branch is wrong, or the file is unavailable. A 403 may indicate token permissions or repository access restrictions.
+- A 404 may mean the public repository path or branch is wrong, or the file is unavailable. A 403 may indicate token permissions or repository access restrictions.
 - Verify the token is fine-grained and scoped to the correct repository with the required read permission for contents.
 - Do not fall back to asking for the token in chat.
 
@@ -434,7 +401,7 @@ Do not say “everything is working” until the relevant items below have been 
 - [ ] Configuration host is `127.0.0.1`.
 - [ ] Bearer authentication is enabled.
 - [ ] Root execution is disabled.
-- [ ] Termux read/write mode matches the requested core setup (default `PHONE_MCP_READONLY=0`).
+- [ ] Termux read-only default is active unless --enable-control was explicitly selected.
 - [ ] GitHub mutations remain blocked (`PHONE_MCP_GITHUB_READONLY=1`).
 - [ ] Start/stop helper scripts exist and have restrictive permissions.
 - [ ] Zmux process and local health endpoint verified.
