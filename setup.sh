@@ -18,7 +18,7 @@ PIDFILE="$RUNTIME/server.pid"
 STARTER="$BIN_DIR/zmux-start.sh"
 STOPPER="$BIN_DIR/zmux-stop.sh"
 PORT="${ZMUX_PORT:-8001}"
-READONLY=1
+READONLY=0
 START=1
 
 say() { printf '\n==> %s\n' "$*"; }
@@ -28,6 +28,7 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 while (($#)); do
   case "$1" in
     --enable-control) READONLY=0 ;;
+    --readonly) READONLY=1 ;;
     --no-start) START=0 ;;
     --port)
       shift
@@ -41,13 +42,14 @@ Zmux Termux installer
   bash setup.sh [options]
 
 Options:
-  --enable-control  Enable write and shell/run tools (root remains disabled).
+  --readonly        Disable shell/run and write tools (safe inspection-only mode).
+  --enable-control  Legacy alias; enable Termux shell/run and write tools.
   --no-start        Install/update files without starting the server.
   --port PORT       Local HTTP port (default: 8001).
   -h, --help        Show this help.
 
-Defaults: bearer authentication ON, read-only ON, root execution OFF,
-and listener bound to 127.0.0.1. No public tunnel is created.
+Defaults: Termux read/write and shell ON, GitHub writes OFF, bearer authentication ON,
+root execution OFF, and listener bound to 127.0.0.1. No public tunnel is created.
 Installs under ~/.local/share/zmux and does not modify ~/phone-mcp.
 HELP
       exit 0
@@ -64,6 +66,7 @@ esac
 
 [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && ((PORT >= 1 && PORT <= 65535)) || die "Invalid port: $PORT"
 command -v python3 >/dev/null 2>&1 || die "Python 3 is required. Install it with: pkg install python"
+command -v curl >/dev/null 2>&1 || die "curl is required by the service launcher. Install it with: pkg install curl"
 if ! python3 -c 'import flask' >/dev/null 2>&1; then
   say "Installing the lightweight Flask dependency"
   python3 -m pip --version >/dev/null 2>&1 || pkg install -y python-pip
@@ -249,6 +252,7 @@ settings = {
     "PHONE_MCP_PORT": port,
     "PHONE_MCP_AUTH": "1",
     "PHONE_MCP_READONLY": readonly,
+    "PHONE_MCP_GITHUB_READONLY": "1",
     "PHONE_MCP_ALLOW_ROOT": "0",
 }
 lines = path.read_text().splitlines() if path.exists() else []
@@ -281,7 +285,7 @@ PIDFILE="$RUNTIME/server.pid"
 CONFIG="$RUNTIME/config.env"
 [[ -f "$SERVER" && -f "$CONFIG" ]] || { echo "Zmux is not installed; run setup.sh first."; exit 1; }
 # The config file is the source of truth for this managed service.
-unset PHONE_MCP_HOST PHONE_MCP_PORT PHONE_MCP_AUTH PHONE_MCP_READONLY PHONE_MCP_ALLOW_ROOT PHONE_MCP_TOKEN
+unset PHONE_MCP_HOST PHONE_MCP_PORT PHONE_MCP_AUTH PHONE_MCP_READONLY PHONE_MCP_GITHUB_READONLY PHONE_MCP_ALLOW_ROOT PHONE_MCP_TOKEN
 PORT="$(sed -n 's/^PHONE_MCP_PORT=//p' "$CONFIG" | tail -n 1)"
 PORT="${PORT:-8001}"
 [[ "$PORT" =~ ^[0-9]{1,5}$ ]] || { echo "Invalid port in $CONFIG"; exit 1; }
@@ -312,7 +316,7 @@ except Exception:
 PY
     then
       echo "Zmux is running at http://127.0.0.1:$PORT/mcp (pid $pid)."
-      echo "Read-only mode is configured as: $(sed -n 's/^PHONE_MCP_READONLY=//p' "$CONFIG" | tail -n 1). Root is disabled; authentication is required."
+      echo "Termux read/write mode is enabled unless read-only was selected. GitHub writes remain blocked; root is disabled; authentication is required."
       exit 0
     fi
   fi
@@ -350,7 +354,7 @@ sed -i "s|\$HOME/.local/share/zmux|$RUNTIME|g" "$STOPPER"
 chmod 700 "$STARTER" "$STOPPER"
 
 if [[ "$START" == 1 ]]; then
-  say "Starting Zmux (local-only, authenticated, read-only=$READONLY)"
+  say "Starting Zmux (local-only, authenticated, Termux-readonly=$READONLY)"
   "$STARTER"
 else
   say "Installed without starting (--no-start)"
@@ -367,5 +371,6 @@ Start   : $STARTER
 Stop    : $STOPPER
 Endpoint: http://127.0.0.1:$PORT/mcp
 
+Core stage: Termux shell and filesystem read/write are ready. Android ADB setup is optional and can wait until later. GitHub writes remain separately blocked.
 The installer did not modify ~/phone-mcp, create a public tunnel, or enable root.
 INFO
