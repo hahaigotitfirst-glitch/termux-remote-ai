@@ -39,6 +39,10 @@ This repository contains code based on `jhonneiber/termux-phone-mcp` v2.2.0. The
 - Verify actions by inspecting the resulting device state.
 - Document limitations and security boundaries honestly.
 
+## Setup instruction
+
+**Paste this file to your AI assistant** for guided setup: [instructions.md](instructions.md). It includes repository links, the installation sequence, ADB preparation, security notes, and optional Zrok guidance.
+
 ## Install on Termux
 
 The installer is intentionally local-only: it does not create a public tunnel and does not touch an existing ~/phone-mcp installation. Because this repository is private, the installer and its source files must be fetched through the authenticated GitHub API.
