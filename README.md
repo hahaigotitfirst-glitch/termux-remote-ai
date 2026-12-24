@@ -41,7 +41,7 @@ This repository contains code based on `jhonneiber/termux-phone-mcp` v2.2.0. The
 
 ## Setup instruction
 
-**Paste this file to your AI assistant** for guided setup: [instructions.md](instructions.md). It includes repository links, the installation sequence, ADB preparation, security notes, and optional Zrok guidance.
+**Paste this file to your AI assistant** for guided setup: [instructions.md](instructions.md). It is a detailed setup hand-off guide (10,000+ characters) covering repository links, component roles, preflight checks, private GitHub authentication, ADB pairing and connection, installation, configuration, startup, MCP client setup, optional Zrok 2, troubleshooting, security boundaries, and a verification checklist.
 
 ## Install on Termux
 
