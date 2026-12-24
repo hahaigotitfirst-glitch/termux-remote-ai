@@ -1,0 +1,226 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Zmux installer for Termux / Android. Installs into a separate runtime directory.
+# Usage: curl -fsSL https://raw.githubusercontent.com/hahaigotitfirst-glitch/termux-remote-ai/main/setup.sh | bash
+
+set -Eeuo pipefail
+umask 077
+
+REPO="${ZMUX_REPO:-hahaigotitfirst-glitch/termux-remote-ai}"
+BRANCH="${ZMUX_BRANCH:-main}"
+RAW="${ZMUX_RAW_BASE:-https://raw.githubusercontent.com/${REPO}/${BRANCH}}"
+RUNTIME="${ZMUX_HOME:-$HOME/.local/share/zmux}"
+BIN_DIR="$HOME"
+SERVER="$RUNTIME/server.py"
+GITHUB_MODULE="$RUNTIME/github_mcp.py"
+CONFIG="$RUNTIME/config.env"
+LOG="$RUNTIME/server.log"
+PIDFILE="$RUNTIME/server.pid"
+STARTER="$BIN_DIR/zmux-start.sh"
+STOPPER="$BIN_DIR/zmux-stop.sh"
+PORT="${ZMUX_PORT:-8001}"
+READONLY=1
+START=1
+
+say() { printf '\n==> %s\n' "$*"; }
+warn() { printf 'WARNING: %s\n' "$*" >&2; }
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+while (($#)); do
+  case "$1" in
+    --enable-control) READONLY=0 ;;
+    --no-start) START=0 ;;
+    --port)
+      shift
+      (($#)) || die "--port requires a number"
+      PORT="$1"
+      ;;
+    -h|--help)
+      cat <<'HELP'
+Zmux Termux installer
+
+  bash setup.sh [options]
+
+Options:
+  --enable-control  Enable write and shell/run tools (root remains disabled).
+  --no-start        Install/update files without starting the server.
+  --port PORT       Local HTTP port (default: 8001).
+  -h, --help        Show this help.
+
+Defaults: bearer authentication ON, read-only ON, root execution OFF,
+and listener bound to 127.0.0.1. No public tunnel is created.
+Installs under ~/.local/share/zmux and does not modify ~/phone-mcp.
+HELP
+      exit 0
+      ;;
+    *) die "Unknown option: $1 (use --help)" ;;
+  esac
+  shift
+done
+
+case "${PREFIX:-}" in
+  */com.termux/files/usr) ;;
+  *) die "Run this installer inside the Termux app." ;;
+esac
+
+[[ "$PORT" =~ ^[0-9]{1,5}$ ]] && ((PORT >= 1 && PORT <= 65535)) || die "Invalid port: $PORT"
+command -v python3 >/dev/null 2>&1 || die "Python 3 is required. Install it with: pkg install python"
+command -v curl >/dev/null 2>&1 || die "curl is required. Install it with: pkg install curl"
+if ! python3 -c 'import flask' >/dev/null 2>&1; then
+  say "Installing the lightweight Flask dependency"
+  python3 -m pip --version >/dev/null 2>&1 || pkg install -y python-pip
+  python3 -m pip install flask || die "Could not install Flask; install it with: python3 -m pip install flask"
+fi
+
+mkdir -p "$RUNTIME" "$RUNTIME/logs" "$RUNTIME/state" "$RUNTIME/spill" "$RUNTIME/tmp"
+chmod 700 "$RUNTIME" "$RUNTIME/logs" "$RUNTIME/state" "$RUNTIME/spill" "$RUNTIME/tmp"
+
+STAGE="$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/zmux-install.XXXXXX")"
+trap 'rm -rf "$STAGE"' EXIT
+
+say "Downloading Zmux from $REPO@$BRANCH"
+curl -fsSL --retry 3 --retry-delay 1 "$RAW/server.py" -o "$STAGE/server.py" || die "Could not download server.py"
+curl -fsSL --retry 3 --retry-delay 1 "$RAW/github_mcp.py" -o "$STAGE/github_mcp.py" || die "Could not download github_mcp.py"
+python3 -m py_compile "$STAGE/server.py" "$STAGE/github_mcp.py" || die "Downloaded Python files failed compilation"
+
+if [[ -f "$SERVER" ]]; then
+  cp -p "$SERVER" "$SERVER.backup.$(date +%Y%m%d-%H%M%S)"
+fi
+if [[ -f "$GITHUB_MODULE" ]]; then
+  cp -p "$GITHUB_MODULE" "$GITHUB_MODULE.backup.$(date +%Y%m%d-%H%M%S)"
+fi
+install -m 600 "$STAGE/server.py" "$SERVER"
+install -m 600 "$STAGE/github_mcp.py" "$GITHUB_MODULE"
+
+say "Writing secure configuration"
+python3 - "$CONFIG" "$PORT" "$READONLY" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+port = sys.argv[2]
+readonly = sys.argv[3]
+settings = {
+    "PHONE_MCP_HOST": "127.0.0.1",
+    "PHONE_MCP_PORT": port,
+    "PHONE_MCP_AUTH": "1",
+    "PHONE_MCP_READONLY": readonly,
+    "PHONE_MCP_ALLOW_ROOT": "0",
+}
+lines = path.read_text().splitlines() if path.exists() else []
+seen = set()
+out = []
+for line in lines:
+    stripped = line.strip()
+    if stripped and not stripped.startswith("#") and "=" in stripped:
+        key = stripped.split("=", 1)[0].strip()
+        if key in settings:
+            if key not in seen:
+                out.append(f"{key}={settings[key]}")
+                seen.add(key)
+            continue
+    out.append(line)
+for key, value in settings.items():
+    if key not in seen:
+        out.append(f"{key}={value}")
+path.write_text("\n".join(out) + "\n")
+path.chmod(0o600)
+PY
+
+cat > "$STARTER" <<'START'
+#!/data/data/com.termux/files/usr/bin/bash
+set -Eeuo pipefail
+RUNTIME="$HOME/.local/share/zmux"
+SERVER="$RUNTIME/server.py"
+LOG="$RUNTIME/server.log"
+PIDFILE="$RUNTIME/server.pid"
+CONFIG="$RUNTIME/config.env"
+[[ -f "$SERVER" && -f "$CONFIG" ]] || { echo "Zmux is not installed; run setup.sh first."; exit 1; }
+# The config file is the source of truth for this managed service.
+unset PHONE_MCP_HOST PHONE_MCP_PORT PHONE_MCP_AUTH PHONE_MCP_READONLY PHONE_MCP_ALLOW_ROOT PHONE_MCP_TOKEN
+PORT="$(sed -n 's/^PHONE_MCP_PORT=//p' "$CONFIG" | tail -n 1)"
+PORT="${PORT:-8001}"
+[[ "$PORT" =~ ^[0-9]{1,5}$ ]] || { echo "Invalid port in $CONFIG"; exit 1; }
+if [[ -f "$PIDFILE" ]]; then
+  oldpid="$(cat "$PIDFILE" 2>/dev/null || true)"
+  if [[ "$oldpid" =~ ^[0-9]+$ ]] && kill -0 "$oldpid" 2>/dev/null; then
+    args="$(ps -p "$oldpid" -o args= 2>/dev/null || true)"
+    if [[ "$args" == *"$SERVER"* ]]; then
+      kill "$oldpid" 2>/dev/null || true
+      for _ in {1..10}; do kill -0 "$oldpid" 2>/dev/null || break; sleep 0.3; done
+    fi
+  fi
+  rm -f "$PIDFILE"
+fi
+nohup python3 "$SERVER" >> "$LOG" 2>&1 </dev/null &
+pid=$!
+printf '%s\n' "$pid" > "$PIDFILE"
+chmod 600 "$PIDFILE"
+for _ in {1..25}; do
+  if curl -fsS "http://127.0.0.1:$PORT/health" -o "$RUNTIME/health.json"; then
+    if kill -0 "$pid" 2>/dev/null && [[ "$(ps -p "$pid" -o args= 2>/dev/null || true)" == *"$SERVER"* ]] && python3 - "$RUNTIME/health.json" <<'PY'
+import json,sys
+try:
+    data=json.load(open(sys.argv[1]))
+    raise SystemExit(0 if data.get("server",{}).get("name")=="zmux" else 1)
+except Exception:
+    raise SystemExit(1)
+PY
+    then
+      echo "Zmux is running at http://127.0.0.1:$PORT/mcp (pid $pid)."
+      echo "Read-only mode is configured as: $(sed -n 's/^PHONE_MCP_READONLY=//p' "$CONFIG" | tail -n 1). Root is disabled; authentication is required."
+      exit 0
+    fi
+  fi
+  sleep 1
+done
+echo "Zmux did not become healthy. Recent log:"
+tail -n 50 "$LOG" 2>/dev/null || true
+exit 1
+START
+# Keep the generated launcher aligned with the selected runtime path.
+sed -i "s|\$HOME/.local/share/zmux|$RUNTIME|g" "$STARTER"
+
+cat > "$STOPPER" <<'STOP'
+#!/data/data/com.termux/files/usr/bin/bash
+set -u
+RUNTIME="$HOME/.local/share/zmux"
+SERVER="$RUNTIME/server.py"
+PIDFILE="$RUNTIME/server.pid"
+if [[ -f "$PIDFILE" ]]; then
+  pid="$(cat "$PIDFILE" 2>/dev/null || true)"
+  if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+    args="$(ps -p "$pid" -o args= 2>/dev/null || true)"
+    if [[ "$args" == *"$SERVER"* ]]; then
+      kill "$pid" 2>/dev/null && echo "Stopped Zmux (pid $pid)."
+    else
+      echo "PID file did not match the Zmux server; leaving process untouched."
+    fi
+  fi
+  rm -f "$PIDFILE"
+else
+  echo "No Zmux PID file found."
+fi
+STOP
+sed -i "s|\$HOME/.local/share/zmux|$RUNTIME|g" "$STOPPER"
+chmod 700 "$STARTER" "$STOPPER"
+
+if [[ "$START" == 1 ]]; then
+  say "Starting Zmux (local-only, authenticated, read-only=$READONLY)"
+  "$STARTER"
+else
+  say "Installed without starting (--no-start)"
+fi
+
+cat <<INFO
+
+Zmux installation complete.
+Runtime : $RUNTIME
+Config  : $CONFIG
+Token   : $RUNTIME/token (generated on first server start; keep private)
+Logs    : $LOG
+Start   : $STARTER
+Stop    : $STOPPER
+Endpoint: http://127.0.0.1:$PORT/mcp
+
+The installer did not modify ~/phone-mcp, create a public tunnel, or enable root.
+INFO

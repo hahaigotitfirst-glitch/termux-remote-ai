@@ -1,0 +1,68 @@
+# Initial implementation audit
+
+This audit records the state observed before creating the independent Zmux workspace. It is not a security certification.
+
+## Snapshot provenance
+
+- Upstream checkout: `~/phone-mcp-src`, based on `jhonneiber/termux-phone-mcp` v2.2.0.
+- Live runtime: `~/phone-mcp/server.py`.
+- Zmux staging snapshot: copied from the live runtime; the live runtime was not modified.
+- Live runtime size at capture: 76,869 bytes.
+- Live runtime SHA-256 at capture: `65f6a50e03b589797b077d9829e5e223bcbed737bc26ab39a0f413a651cb85bb`.
+- Upstream working checkout contained a separate battery change, `setup.sh`, and two backup files; these were not copied into this staging snapshot.
+
+## Verified behavior
+
+- Live self-test passed.
+- Exactly one authorized ADB device was detected.
+- ADB screen dimensions were reported as 1080x2460.
+- Binary ADB screenshot capture succeeded (299,685 bytes in the observed test).
+- UI hierarchy capture succeeded (58,880 characters in the observed test).
+- Device model reported as Infinix X6837.
+- Live server reported 57 registered tools.
+
+## Confirmed adaptation areas
+
+- ADB helper selects exactly one authorized connected device.
+- Android screenshot capture uses `adb exec-out screencap -p`.
+- UI inspection and interaction use ADB commands.
+- App management and device diagnostics use ADB.
+- Battery diagnostics prefer `dumpsys battery`, with Termux:API fallback.
+- Shell and background command tools are available without a root parameter.
+- `termux_exec` and `termux_background` aliases are present.
+- A separate token-authenticated AI collaboration endpoint is present.
+- Selected destructive operations require explicit `confirm=true`.
+
+## Security caveats to resolve
+
+- The tested live config had `PHONE_MCP_AUTH=1`, `PHONE_MCP_ALLOW_ROOT=0`, and `PHONE_MCP_READONLY=0`.
+- The server code defaults `PHONE_MCP_ALLOW_ROOT` to enabled if no config overrides it.
+- `shell` is registered with the default `kind="read"`; `spawn` is `kind="run"`. The read-only dispatcher blocks only `write` and `danger`, so read-only mode does not currently prevent shell/background execution.
+- `termux_exec` is also registered with the default `kind="read"`.
+- The existing untracked `setup.sh` restarts the live server and writes `PHONE_MCP_READONLY=0`; it is deliberately excluded from this snapshot.
+- The main MCP server is a powerful remote-control surface. Authentication alone is not a substitute for network isolation and safe tool classification.
+
+## Next work
+
+1. Review and harden tool classifications and defaults in this repository only.
+2. Add a reproducible test suite for ADB selection, authentication, read-only enforcement, destructive confirmations, and collaboration endpoint isolation.
+3. Write a new installer in the project repository that uses a separate runtime directory and never overwrites `~/phone-mcp`.
+4. Review all tracked files and secrets before publishing to the GitHub repository (currently public).
+
+## First staging hardening pass
+
+- Changed the staging copy's default `PHONE_MCP_READONLY` from `0` to `1`.
+- Changed the staging copy's default `PHONE_MCP_ALLOW_ROOT` from `1` to `0`.
+- Added `run` to the read-only blocked tool kinds.
+- Classified `shell` and `termux_exec` as `run`; `spawn` and `termux_background` were already `run`.
+- Updated README security guidance: disabling read-only enables powerful Termux-user shell execution; it is not a sandbox.
+- These edits are limited to `~/zmux`; the live runtime and upstream checkout were not edited.
+
+## Installer implementation
+
+- Added `setup.sh` for Termux. It installs the runtime under `~/.local/share/zmux`, separate from both the source workspace and the existing `~/phone-mcp` runtime.
+- Default configuration is loopback-only, bearer-authenticated, read-only, and root-disabled.
+- `--enable-control` explicitly enables write and shell/run tools; it never enables root.
+- Generates dedicated start/stop launchers, performs a health check, and does not create a public tunnel.
+- Verified with `bash -n`, Python compilation, four security regression tests, and an isolated install/start/stop smoke test on a non-default port.
+- No files in the working `~/phone-mcp` installation were changed.

@@ -1,0 +1,23 @@
+# Runtime state and credentials — never commit
+config.env
+secrets.env
+token
+token.*
+*.token
+collab/
+logs/
+state/
+spill/
+tmp/
+*.log
+*.bak
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.DS_Store
+.env.*
+*.png
+*.jpg
+*.jpeg
+*.webp
