@@ -1,8 +1,8 @@
-Zmux includes adapted code originating from:
+This repository includes code originating from:
 
   jhonneiber/termux-phone-mcp
   https://github.com/jhonneiber/termux-phone-mcp
   Version lineage: v2.2.0
   Original license: MIT (see LICENSE)
 
-Zmux is an independent adaptation, not an official fork or release of the upstream project. Upstream attribution and the MIT license are retained. Zmux-specific changes and documentation are maintained separately.
+This notice records the upstream project and license associated with the source code used here. It does not make a claim about the repository’s formal relationship or status relative to the upstream project.
