@@ -16,6 +16,11 @@ def _token():
     return value
 
 def _request(method, path, payload=None):
+    # GitHub API methods are available to explicitly defined MCP tools.
+    # Mutations remain gated by Zmux's physical phone-approval flow and
+    # PHONE_MCP_GITHUB_READONLY in server.py.
+    if method.upper() not in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
+        raise RuntimeError("GitHub HTTP method is not permitted by this integration.")
     if not path.startswith("/") or ".." in path.split("/"): raise ValueError("Invalid GitHub API path")
     body = None if payload is None else json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(API + path, data=body, method=method, headers={
