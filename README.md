@@ -31,16 +31,6 @@ Never commit `config.env`, tokens, collaboration credentials, logs, screenshots,
 
 This repository contains code based on `jhonneiber/termux-phone-mcp` v2.2.0. The upstream project is licensed under MIT; its license is retained in this repository. See [NOTICE](NOTICE).
 
-## Offline Zrok share simulation
-
-Run `PHONE_MCP_READONLY=1 python3 -m unittest discover -s tests -v` to execute the offline suite. `tests/test_zrok_simulation.py` starts an ephemeral local HTTP backend and a local forwarding edge that stands in for a Zrok frontend. It checks authenticated MCP forwarding, bearer-token preservation, rejection of missing/incorrect credentials, path handling, and a 502 when the backend is unavailable. It also checks the expected headless public-share command shape for the local Zmux listener.
-
-This is a transport simulation, not a live Zrok controller/frontend test: it does not run `zrok2 share`, contact api-v2.zrok.io, read or change account credentials, create/stop shares, or expose a public URL. Existing Zrok shares and their processes are outside the test's scope.
-
-## Offline ADB pairing simulation
-
-Run `PHONE_MCP_READONLY=1 python3 -m unittest discover -s tests -v` to execute the offline regression suite. `tests/test_adb_simulation.py` mocks ADB process responses and covers successful post-pair authorization, wrong pairing codes, pairing timeouts, unauthorized and offline devices, disconnects, and multiple authorized devices. These tests do not execute `adb pair`, alter ADB keys, or contact a physical device.
-
 ## Development principles
 
 - Keep the working phone installation separate from this repository.
