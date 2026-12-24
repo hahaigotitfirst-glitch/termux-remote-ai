@@ -187,7 +187,7 @@ The installer performs these actions:
 10. Runs the Termux-MCP patch integration gate before replacing installed runtime files. The gate checks that the downloaded server includes ADB-backed device access, shell and background-job tools, filesystem operations, MCP dispatch, correct read-only classifications, and GitHub extension registration. It aborts before replacing runtime files if a required capability is missing or has the wrong permission classification.
 11. Starts the server unless `--no-start` was supplied.
 
-Important: the patch set is integrated into the repository’s `server.py`, and `setup.sh` validates it before installation. It does not copy arbitrary local changes from another Termux MCP directory. It does not pair ADB, run `adb connect`, configure the AI client's MCP connection, or create a Zrok share.
+Important: the patch set is integrated into the repository’s `server.py`, and `setup.sh` validates it before installation. It does not copy arbitrary local changes from another Termux MCP directory. The current screenshot implementation uses binary ADB `exec-out screencap -p`, with optional FFmpeg/Netpbm optimization when those packages are installed. A separate earlier Scrcpy-frame screenshot-fast experiment and an AMS/scrcpy bridge (`android_mcp_tools` / `android_mcp_call`) belonged to other project paths, not this 57-tool `server.py`. Their source directories are not present in the current Termux workspace, so neither integration is included in this installer; do not claim either is installed. It does not pair ADB, run `adb connect`, configure the AI client's MCP connection, or create a Zrok share.
 
 ## 10. Verify the installed files and configuration
 
