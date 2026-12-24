@@ -2,9 +2,7 @@
 
 **A rootless Android MCP bridge built around Termux and ADB.**
 
-`#AdaptedNotForked`
-
-Zmux is an independent project shaped from real-world work with an Android phone controlled through a Termux-hosted Model Context Protocol (MCP) server. Its focus is practical device visibility and control: screenshots, accessibility-tree inspection, UI actions, app operations, device diagnostics, and carefully bounded command execution.
+Zmux is a project built from work with an Android phone controlled through a Termux-hosted Model Context Protocol (MCP) server. Its focus is practical device visibility and control: screenshots, accessibility-tree inspection, UI actions, app operations, device diagnostics, and carefully bounded command execution.
 
 > **Status: experimental.** The installer and regression tests are implemented, but this project is still under active development. Do not expose it to an untrusted network or run it with an unreviewed configuration.
 
@@ -31,7 +29,7 @@ Never commit `config.env`, tokens, collaboration credentials, logs, screenshots,
 
 ## Upstream acknowledgement
 
-Zmux is an independent adaptation based on `jhonneiber/termux-phone-mcp` v2.2.0. The upstream project is licensed under MIT; its license is retained in this repository. See [NOTICE](NOTICE).
+This repository contains code based on `jhonneiber/termux-phone-mcp` v2.2.0. The upstream project is licensed under MIT; its license is retained in this repository. See [NOTICE](NOTICE).
 
 ## Offline Zrok share simulation
 
