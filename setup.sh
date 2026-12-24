@@ -155,39 +155,76 @@ for node in ast.walk(tree):
             if isinstance(target, ast.Name):
                 assignments[target.id] = node.value
 
-required_tools = {
+# Exact 57-tool inventory captured from the verified live Termux-MCP runtime.
+expected_tools = {
+    "app_clear_data", "app_current", "app_info", "app_installed", "app_kill",
+    "app_launch", "app_permission", "battery", "call_log", "camera_shot",
+    "clipboard", "device_info", "dialog", "dmesg", "dumpsys", "fs_delete",
+    "fs_find", "fs_grep", "fs_list", "fs_move", "fs_pull", "fs_push",
+    "fs_read", "fs_stat", "fs_write", "help", "job_kill", "job_list",
+    "job_out", "location", "logcat", "network", "notify", "power",
+    "processes", "prop", "screenshot", "selftest", "sensors", "settings_put",
+    "shell", "sms_list", "spawn", "storage", "svc", "termux_background",
+    "termux_exec", "thermal", "tts", "ui_key", "ui_scroll", "ui_swipe",
+    "ui_tap", "ui_tap_text", "ui_tree", "ui_type", "vibrate",
+}
+missing = sorted(expected_tools - set(tools))
+extra = sorted(set(tools) - expected_tools)
+wrong = []
+if extra:
+    wrong.append("unexpected tool names: " + ", ".join(extra))
+required_kinds = {
     "shell": "run", "termux_exec": "run", "spawn": "run",
     "termux_background": "run", "job_list": "read", "job_out": "read",
     "job_kill": "write", "fs_read": "read", "fs_write": "write",
-    "fs_list": "read", "fs_stat": "read", "fs_find": "read",
-    "fs_grep": "read", "fs_delete": "danger", "fs_move": "write",
-    "fs_pull": "read", "fs_push": "write", "screenshot": "read",
-    "ui_tree": "read", "ui_tap": "write", "ui_swipe": "write",
-    "selftest": "read",
+    "fs_delete": "danger", "screenshot": "read", "ui_tree": "read",
+    "ui_tap": "write", "ui_tap_text": "write", "ui_swipe": "write",
+    "ui_scroll": "write", "ui_type": "write", "ui_key": "write",
+    "logcat": "read", "prop": "read", "power": "write",
 }
-missing = [name for name in required_tools if name not in tools]
-wrong = [f"{name}: expected {kind}, got {tools.get(name)}"
-         for name, kind in required_tools.items() if name in tools and tools[name] != kind]
-required_functions = {"adb_run", "dispatch_tool", "t_shell", "t_spawn", "t_fs_write", "t_fs_delete"}
+wrong.extend([f"{name}: expected {kind}, got {tools.get(name)}"
+              for name, kind in required_kinds.items()
+              if name in tools and tools[name] != kind])
+required_functions = {
+    "adb_run", "dispatch_tool", "t_shell", "t_spawn", "t_termux_exec",
+    "t_termux_background", "t_fs_write", "t_fs_delete", "t_screenshot",
+    "t_ui_tree", "t_ui_tap", "t_ui_tap_text", "t_ui_swipe", "t_ui_scroll",
+    "t_ui_type", "t_ui_key", "t_power", "t_selftest", "collab_identity",
+    "collab_tool_specs", "collab_call", "collab_mcp",
+}
 missing_functions = sorted(required_functions - functions)
 blocked = assignments.get("BLOCKED_BY_READONLY")
 blocked_values = {n.value for n in ast.walk(blocked) if isinstance(n, ast.Constant) and isinstance(n.value, str)} if blocked else set()
 if not {"write", "danger", "run"}.issubset(blocked_values):
     wrong.append("BLOCKED_BY_READONLY must include write, danger, and run")
-if len(tools) < 57:
-    wrong.append(f"expected at least 57 integrated phone tools, found {len(tools)}")
+# Behavioral fingerprints for important historical patches, not just tool names.
+required_markers = {
+    "exactly-one-authorized-ADB-device selection": ["adb", "devices", '== "device"', "len(devices) != 1"],
+    "binary ADB screenshot capture": ['"exec-out", "screencap", "-p"', 'binary=True', '"type": "image"', '"mimeType"'],
+    "ADB UI hierarchy with retry handling": ['"uiautomator", "dump"', "for attempt in range(3)", "ensure_awake"],
+    "ADB app/device controls": ['"am", "start"', '"dumpsys", "package"', '"getprop", "ro.product.model"'],
+    "read-only system diagnostics": ['@tool("logcat"', '@tool("prop"', '"logcat", "-d"'],
+    "screen-only power control": ['keycodes = {"screen_on": "224", "screen_off": "223"}', '"Accion bloqueada. Solo screen_on y screen_off."'],
+    "destructive confirmation guard": ["t.destructive", 'get("confirm")', "confirm=true"],
+    "isolated authenticated AI collaboration": ["collab_identity", '"/collab/mcp"', 'for _role in ("chatgpt", "claude")', 'f"{_role}.token"'],
+    "bounded UI repeat controls": ['min(int(args.get("repeat") or 1), 10)', 'min(int(args.get("times") or 1), 30)'],
+    "safe root default": ['_env("PHONE_MCP_ALLOW_ROOT", "0")'],
+}
+for label, markers in required_markers.items():
+    if not all(marker in source for marker in markers):
+        wrong.append("missing behavior fingerprint: " + label)
+if "_register_github_tools" not in source or "github_mcp" not in source:
+    missing_functions.append("server GitHub extension registration")
 github_functions = {n.name for n in ast.walk(github_tree) if isinstance(n, ast.FunctionDef)}
 if "register" not in github_functions:
     missing_functions.append("github_mcp.register")
-if "_register_github_tools" not in source or "github_mcp" not in source:
-    missing_functions.append("server GitHub extension registration")
 if missing or wrong or missing_functions:
     print("Missing patched tools:", ", ".join(missing) or "none")
-    print("Incorrect patch classifications:", "; ".join(wrong) or "none")
+    print("Incorrect patch classifications / behavior:", "; ".join(wrong) or "none")
     print("Missing patch functions:", ", ".join(missing_functions) or "none")
     raise SystemExit(1)
-print(f"Verified {len(tools)} integrated phone tools, {len(required_tools)} required Termux-MCP tools, and {len(required_functions)} core patch functions.")
-print("Verified ADB routing, shell/background jobs, filesystem operations, MCP dispatch, read-only enforcement, and GitHub extension registration.")
+print(f"Verified exact {len(expected_tools)}-tool Termux-MCP inventory and {len(required_functions)} required implementation functions.")
+print("Verified ADB device selection, binary screenshots, UI hierarchy/retries, app/device controls, read-only diagnostics, bounded UI actions, destructive confirmations, collaboration authentication, root-disabled defaults, read-only enforcement, and GitHub extension registration.")
 PYPATCH
 
 if [[ -f "$SERVER" ]]; then
