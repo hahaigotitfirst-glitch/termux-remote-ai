@@ -33,6 +33,10 @@ Never commit `config.env`, tokens, collaboration credentials, logs, screenshots,
 
 Zmux is an independent adaptation based on `jhonneiber/termux-phone-mcp` v2.2.0. The upstream project is licensed under MIT; its license is retained in this repository. See [NOTICE](NOTICE).
 
+## Offline ADB pairing simulation
+
+Run `PHONE_MCP_READONLY=1 python3 -m unittest discover -s tests -v` to execute the offline regression suite. `tests/test_adb_simulation.py` mocks ADB process responses and covers successful post-pair authorization, wrong pairing codes, pairing timeouts, unauthorized and offline devices, disconnects, and multiple authorized devices. These tests do not execute `adb pair`, alter ADB keys, or contact a physical device.
+
 ## Development principles
 
 - Keep the working phone installation separate from this repository.
