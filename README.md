@@ -1,8 +1,8 @@
 # Zmux
 
-**A rootless Android MCP bridge built around Termux and ADB.**
+**A Termux-first MCP bridge, with optional Android controls.**
 
-Zmux is a project built from work with an Android phone controlled through a Termux-hosted Model Context Protocol (MCP) server. Its focus is practical device visibility and control: screenshots, accessibility-tree inspection, UI actions, app operations, device diagnostics, and carefully bounded command execution.
+Zmux starts by connecting an AI assistant to Termux: shell command execution, background jobs, and filesystem read/write. Android phone controls (ADB screenshots, UI inspection, taps, swipes, app operations, and diagnostics) are a later optional stage. Users should not need to pair ADB or install Android tools just to get Termux access working.
 
 > **Status: experimental.** The installer and regression tests are implemented, but this project is still under active development. Do not expose it to an untrusted network or run it with an unreviewed configuration.
 
@@ -23,7 +23,7 @@ The phone-control baseline reported 57 tools and passed its self-test on an Infi
 
 ## Security status
 
-This snapshot is **not yet certified or ready for distribution**. The staging copy now defaults to bearer authentication enabled, read-only mode enabled, and root execution disabled. Shell and background command tools are classified as `run` operations and are blocked while read-only mode is active. Setting `PHONE_MCP_READONLY=0` explicitly enables write/run tools; root remains separately disabled unless `PHONE_MCP_ALLOW_ROOT=1` is explicitly set. These are safeguards, not a sandbox: when enabled, shell commands run with the Termux app user's permissions.
+This snapshot is **not yet certified or ready for distribution**. The core installer defaults to bearer authentication enabled, Termux shell/filesystem read-write enabled, GitHub mutations separately blocked, and root execution disabled. Shell commands run with the Termux app user's permissions; this is not a sandbox. Use `--readonly` for inspection-only mode. Destructive filesystem deletion still requires `confirm=true`.
 
 Never commit `config.env`, tokens, collaboration credentials, logs, screenshots, device-specific state, or tunnel credentials. The `.gitignore` excludes the expected runtime paths, but every commit must still be reviewed before pushing. Keep the listener bound to `127.0.0.1` unless you have deliberately configured and secured a private transport.
 
@@ -41,7 +41,7 @@ This repository contains code based on `jhonneiber/termux-phone-mcp` v2.2.0. The
 
 ## Setup instruction
 
-**Paste this file to your AI assistant** for guided setup: [instructions.md](instructions.md). It is a detailed setup hand-off guide (10,000+ characters) covering repository links, component roles, preflight checks, private GitHub authentication, ADB pairing and connection, installation, configuration, startup, MCP client setup, optional Zrok 2, troubleshooting, security boundaries, and a verification checklist.
+**Paste this file to your AI assistant** for guided setup: [instructions.md](instructions.md). It prioritizes the fast Termux core connection first, then covers Android ADB controls as a separate optional stage.
 
 ## Install on Termux
 
@@ -69,22 +69,22 @@ First save a fine-grained token restricted to this repository at `~/.config/zmux
     try:
         with os.fdopen(fd, "wb") as output:
             output.write(script)
-        subprocess.run(["bash", path, "--no-start"], check=True)
+        subprocess.run(["bash", path], check=True)
     finally:
         os.unlink(path)
     PYBOOTSTRAP
 
-The installer itself then retrieves `server.py` and `github_mcp.py` through the authenticated GitHub API using the same token file. Before replacing any installed Zmux runtime files, it runs a Termux-MCP patch integration gate: it parses the downloaded Python sources and verifies the exact 57-tool inventory from the previously verified live runtime, key tool permission classifications, required implementation functions, and behavioral fingerprints for ADB device selection, binary screenshots, UI hierarchy retries, app/device controls, read-only diagnostics, bounded UI actions, destructive confirmations, collaboration authentication, root-disabled defaults, read-only enforcement, and GitHub extension registration. Installation stops before replacing runtime files if a tool, required behavior, or security classification is missing or changed. The patched implementation is shipped in the repository server source; the installer verifies and installs that implementation rather than attempting fragile text edits against an arbitrary upstream version. It installs the runtime under ~/.local/share/zmux, creates ~/zmux-start.sh and ~/zmux-stop.sh, and binds the HTTP server to 127.0.0.1:8001. Bearer authentication is required, read-only mode is enabled, and root execution is disabled by default. The Zmux server token is generated on first start at ~/.local/share/zmux/token; keep it private.
+The installer itself then retrieves `server.py` and `github_mcp.py` through the authenticated GitHub API using the same token file. Before replacing any installed Zmux runtime files, it runs a Termux-MCP patch integration gate: it parses the downloaded Python sources and verifies the exact 57-tool inventory from the previously verified live runtime, key tool permission classifications, required implementation functions, and behavioral fingerprints for ADB device selection, binary screenshots, UI hierarchy retries, app/device controls, read-only diagnostics, bounded UI actions, destructive confirmations, collaboration authentication, root-disabled defaults, read-only enforcement, and GitHub extension registration. Installation stops before replacing runtime files if a tool, required behavior, or security classification is missing or changed. The patched implementation is shipped in the repository server source; the installer verifies and installs that implementation rather than attempting fragile text edits against an arbitrary upstream version. It installs the runtime under ~/.local/share/zmux, creates ~/zmux-start.sh and ~/zmux-stop.sh, and binds the HTTP server to 127.0.0.1:8001. Bearer authentication is required, Termux read/write is enabled, GitHub write actions remain blocked, and root execution is disabled by default. The Zmux server token is generated on first start at ~/.local/share/zmux/token; keep it private.
 
-To explicitly enable write and shell/run tools (still without root), change the bootstrap invocation's argument list to `subprocess.run(["bash", path, "--enable-control"], check=True)`. Use `--no-start` to install without starting the server, or add `--port 8010` to choose another local port. The installer installs Flask with Termux Python pip if it is missing. ADB-backed tools require `pkg install android-tools` and an authorized device.
+Use `--readonly` if you deliberately want inspection-only mode; `--enable-control` remains as a legacy alias for enabling Termux write/run access. Use `--no-start` to install without starting the server, or add `--port 8010` to choose another local port. The installer installs Flask with Termux Python pip if it is missing. Android controls are a later stage: install `android-tools`, then pair/connect ADB only when you are ready to use phone-control tools.
 
 ## Optional GitHub integration
 
 The GitHub extension uses only Python's standard library and GitHub's REST API. It does not depend on the built-in ChatGPT GitHub connector. Its credential is read from `~/.config/zmux/github.token` (preferred) or `ZMUX_GITHUB_TOKEN`. The token is never returned by a tool or written to the repository. Keep the file mode at `600`.
 
-For the initial Zmux repository workflow, create a GitHub fine-grained personal access token restricted to termux-remote-ai, with **Metadata: read-only**, **Contents: read and write**, **Pull requests: read and write**, **Issues: read and write**, and **Actions: read and write**. The 21 tools cover authentication/repository metadata, file browsing and commits, branches, pull requests, issues/comments, releases, and Actions workflow discovery/runs/dispatch. GitHub write tools are blocked by Zmux read-only mode; explicitly enable control only when you intend to make repository changes.
+For the initial installer download, the fine-grained token only needs **Metadata: read-only** and **Contents: read-only**, scoped to this repository. The optional GitHub extension exposes 21 tools for repository browsing, branches, pull requests, issues, releases, and Actions. Its mutation tools remain blocked by `PHONE_MCP_GITHUB_READONLY=1`, even while Termux shell and filesystem writes are enabled. Do not grant GitHub write permissions just to obtain Termux read/write access; add them only if GitHub write workflows are intentionally enabled later.
 
-The extension does not provide unrestricted account access. The token is restricted to one repository. Release creation uses Contents permission; workflow dispatch uses Actions write permission. Keep only the permissions for features you actually plan to use.
+The extension does not provide unrestricted account access. The token is restricted to one repository. The current core installation needs only read permissions. If GitHub mutation workflows are enabled in a future stage, grant only the matching repository-scoped write permissions at that time.
 
 
 ### Screenshot implementation note
