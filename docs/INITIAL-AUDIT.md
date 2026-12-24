@@ -66,3 +66,17 @@ This audit records the state observed before creating the Zmux workspace. It is 
 - Generates dedicated start/stop launchers, performs a health check, and does not create a public tunnel.
 - Verified with `bash -n`, Python compilation, four security regression tests, and an isolated install/start/stop smoke test on a non-default port.
 - No files in the working `~/phone-mcp` installation were changed.
+
+## Post-review hardening (2026-12-24)
+
+The following changes were made after the initial snapshot and external review:
+
+- Replaced AI-controlled confirm=true checks with a fail-closed Termux:API confirmation dialog. The user must physically approve each shell/run, write, or destructive tool invocation on the phone. A missing dialog binary, timeout, malformed response, oversized operation summary, or rejection blocks execution.
+- Removed confirm parameters from destructive tool schemas; the AI cannot self-approve by setting an argument.
+- Set the server and installer defaults to read-only. --enable-control is an explicit opt-in.
+- Enabled phone approval in installer-managed configuration and added an installer prerequisite check for Termux:API when full control is selected.
+- Removed query-string token authentication from the main and collaboration MCP endpoints; use Authorization: Bearer or X-MCP-Token headers.
+- Added a read-only HTTP-method guard to the GitHub extension. The GitHub PAT must also be configured as read-only in GitHub.
+- Updated public-install documentation so users do not need a GitHub token just to install.
+
+Important limitation: shell commands execute as the same Termux Android app user as the server. Phone approval reduces silent execution risk but is not an OS sandbox and cannot prevent an approved shell command from reading user-accessible credential files, including the GitHub PAT and collaboration endpoint tokens. Keep the GitHub token read-only at GitHub, do not grant it write permissions, and do not approve commands you did not request. This hardening is not a security certification.
