@@ -174,6 +174,8 @@ blocked = assignments.get("BLOCKED_BY_READONLY")
 blocked_values = {n.value for n in ast.walk(blocked) if isinstance(n, ast.Constant) and isinstance(n.value, str)} if blocked else set()
 if not {"write", "danger", "run"}.issubset(blocked_values):
     wrong.append("BLOCKED_BY_READONLY must include write, danger, and run")
+if len(tools) < 57:
+    wrong.append(f"expected at least 57 integrated phone tools, found {len(tools)}")
 github_functions = {n.name for n in ast.walk(github_tree) if isinstance(n, ast.FunctionDef)}
 if "register" not in github_functions:
     missing_functions.append("github_mcp.register")
@@ -184,7 +186,7 @@ if missing or wrong or missing_functions:
     print("Incorrect patch classifications:", "; ".join(wrong) or "none")
     print("Missing patch functions:", ", ".join(missing_functions) or "none")
     raise SystemExit(1)
-print(f"Verified {len(required_tools)} required Termux-MCP tools and {len(required_functions)} core patch functions.")
+print(f"Verified {len(tools)} integrated phone tools, {len(required_tools)} required Termux-MCP tools, and {len(required_functions)} core patch functions.")
 print("Verified ADB routing, shell/background jobs, filesystem operations, MCP dispatch, read-only enforcement, and GitHub extension registration.")
 PYPATCH
 
