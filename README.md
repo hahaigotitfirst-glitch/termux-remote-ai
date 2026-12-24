@@ -43,17 +43,38 @@ Zmux is an independent adaptation based on `jhonneiber/termux-phone-mcp` v2.2.0.
 
 ## Install on Termux
 
-The installer is intentionally local-only: it does not create a public tunnel and does not touch an existing ~/phone-mcp installation.
+The installer is intentionally local-only: it does not create a public tunnel and does not touch an existing ~/phone-mcp installation. Because this repository is private, the installer and its source files must be fetched through the authenticated GitHub API.
 
-    curl -fsSL https://raw.githubusercontent.com/hahaigotitfirst-glitch/termux-remote-ai/main/setup.sh | bash
+First save a fine-grained token restricted to this repository at `~/.config/zmux/github.token` with mode `600` (see Optional GitHub integration below). Then bootstrap `setup.sh` without putting the token in shell history or command-line arguments:
 
-It installs the runtime under ~/.local/share/zmux, creates ~/zmux-start.sh and ~/zmux-stop.sh, and binds the HTTP server to 127.0.0.1:8001. Bearer authentication is required, read-only mode is enabled, and root execution is disabled by default. The token is generated on first start at ~/.local/share/zmux/token; keep it private.
+    python3 - <<'PYBOOTSTRAP'
+    from pathlib import Path
+    from urllib.request import Request, urlopen
+    import os, stat, subprocess, tempfile
+    token_file = Path.home() / ".config/zmux/github.token"
+    if not token_file.is_file() or stat.S_IMODE(token_file.stat().st_mode) & 0o077:
+        raise SystemExit("Save your GitHub token at ~/.config/zmux/github.token with chmod 600 first")
+    token = token_file.read_text().strip()
+    request = Request(
+        "https://api.github.com/repos/hahaigotitfirst-glitch/termux-remote-ai/contents/setup.sh?ref=main",
+        headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github.raw", "X-GitHub-Api-Version": "2022-11-28"},
+    )
+    with urlopen(request, timeout=30) as response:
+        script = response.read(1024 * 1024 + 1)
+    if len(script) > 1024 * 1024:
+        raise SystemExit("Installer exceeds the 1 MiB safety limit")
+    fd, path = tempfile.mkstemp(prefix="zmux-setup-", suffix=".sh")
+    try:
+        with os.fdopen(fd, "wb") as output:
+            output.write(script)
+        subprocess.run(["bash", path, "--no-start"], check=True)
+    finally:
+        os.unlink(path)
+    PYBOOTSTRAP
 
-To explicitly enable write and shell/run tools (still without root):
+The installer itself then retrieves `server.py` and `github_mcp.py` through the authenticated GitHub API using the same token file. It also supports public raw downloads when no token is configured. It installs the runtime under ~/.local/share/zmux, creates ~/zmux-start.sh and ~/zmux-stop.sh, and binds the HTTP server to 127.0.0.1:8001. Bearer authentication is required, read-only mode is enabled, and root execution is disabled by default. The Zmux server token is generated on first start at ~/.local/share/zmux/token; keep it private.
 
-    curl -fsSL https://raw.githubusercontent.com/hahaigotitfirst-glitch/termux-remote-ai/main/setup.sh | bash -s -- --enable-control
-
-Use --no-start to install without starting the server, or --port 8010 to choose another local port. The installer installs Flask with Termux Python pip if it is missing. ADB-backed tools require pkg install android-tools and an authorized device.
+To explicitly enable write and shell/run tools (still without root), change the bootstrap invocation's argument list to `subprocess.run(["bash", path, "--enable-control"], check=True)`. Use `--no-start` to install without starting the server, or add `--port 8010` to choose another local port. The installer installs Flask with Termux Python pip if it is missing. ADB-backed tools require `pkg install android-tools` and an authorized device.
 
 ## Optional GitHub integration
 
