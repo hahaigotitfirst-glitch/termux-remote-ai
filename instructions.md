@@ -184,9 +184,10 @@ The installer performs these actions:
 7. Backs up existing `server.py` and `github_mcp.py` in the Zmux runtime directory, then installs the new copies with restrictive file permissions.
 8. Writes `config.env` with host `127.0.0.1`, the chosen port, bearer authentication enabled, the selected read-only setting, and root execution disabled.
 9. Creates `~/zmux-start.sh` and `~/zmux-stop.sh` with restrictive permissions.
-10. Starts the server unless `--no-start` was supplied.
+10. Runs the Termux-MCP patch integration gate before replacing installed runtime files. The gate checks that the downloaded server includes ADB-backed device access, shell and background-job tools, filesystem operations, MCP dispatch, correct read-only classifications, and GitHub extension registration. It aborts before replacing runtime files if a required capability is missing or has the wrong permission classification.
+11. Starts the server unless `--no-start` was supplied.
 
-Important: the installer downloads the two Python source files; it does not copy every patch from another Termux MCP directory. It does not pair ADB, run `adb connect`, configure the AI client's MCP connection, or create a Zrok share.
+Important: the patch set is integrated into the repository’s `server.py`, and `setup.sh` validates it before installation. It does not copy arbitrary local changes from another Termux MCP directory. It does not pair ADB, run `adb connect`, configure the AI client's MCP connection, or create a Zrok share.
 
 ## 10. Verify the installed files and configuration
 
