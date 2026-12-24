@@ -90,7 +90,8 @@ def _env(key, default, cast=str):
 CONFIG = {
     "host": _env("PHONE_MCP_HOST", "127.0.0.1"),
     "port": _env("PHONE_MCP_PORT", 8001, int),
-    "readonly": _env("PHONE_MCP_READONLY", "1") in ("1", "true", "yes"),
+    "readonly": _env("PHONE_MCP_READONLY", "0") in ("1", "true", "yes"),
+    "github_readonly": _env("PHONE_MCP_GITHUB_READONLY", "1") in ("1", "true", "yes"),
     "timeout": _env("PHONE_MCP_TIMEOUT", 30, int),
     "max_timeout": _env("PHONE_MCP_MAX_TIMEOUT", 300, int),
     "max_out": _env("PHONE_MCP_MAX_OUT", 200000, int),
@@ -1355,10 +1356,10 @@ def t_selftest(_):
 def t_help(_):
     return text(
         "# Zmux\n"
-        f"- {len(TOOLS)} tools. Modo: {'SOLO LECTURA' if CONFIG['readonly'] else 'controles habilitados'}.\n"
+        f"- {len(TOOLS)} tools. Termux: {'solo lectura' if CONFIG['readonly'] else 'lectura/escritura habilitadas'}. GitHub writes: {'bloqueadas' if CONFIG['github_readonly'] else 'habilitadas'}.\n"
         "- Captura: screenshot. Interfaz: ui_tree. Controles disponibles segun permisos.\n"
         "- Android se consulta y controla mediante ADB; requiere exactamente un dispositivo autorizado.\n"
-        "- shell y spawn requieren modo de control; ejecucion root deshabilitada (PHONE_MCP_ALLOW_ROOT=0).\n"
+        "- shell y spawn ejecutan como el usuario Termux; root sigue deshabilitado (PHONE_MCP_ALLOW_ROOT=0).\n"
         "- Operaciones destructivas requieren confirm=true; revisa el objetivo antes de confirmar.\n"
         "- Salidas grandes: ~/Zmux/spill/; leer con fs_read y offset.\n"
         "- No compartas la URL publica ni el token de autenticacion.\n"
@@ -1493,6 +1494,10 @@ def dispatch_tool(name, args):
     if CONFIG["readonly"] and t.kind in BLOCKED_BY_READONLY:
         return {"content": [{"type": "text",
                              "text": f"'{name}' esta bloqueada: el servidor esta en READONLY"}],
+                "isError": True}
+    if CONFIG["github_readonly"] and name.startswith("github_") and t.kind in BLOCKED_BY_READONLY:
+        return {"content": [{"type": "text",
+                             "text": f"'{name}' esta bloqueada: GitHub permanece en modo solo lectura"}],
                 "isError": True}
     if t.destructive and not truthy((args or {}).get("confirm")):
         return {"content": [{"type": "text", "text":
