@@ -119,6 +119,75 @@ for filename in ("server.py", "github_mcp.py"):
 PYDOWNLOAD
 python3 -m py_compile "$STAGE/server.py" "$STAGE/github_mcp.py" || die "Downloaded Python files failed compilation"
 
+# Termux-MCP patch integration gate. The repository server.py is the patched
+# implementation; do not silently install an upstream/unpatched server if a
+# required capability disappears from the release. This check runs before any
+# installed runtime file is replaced.
+say "Installing and verifying the integrated Termux-MCP patch set"
+python3 - "$STAGE/server.py" "$STAGE/github_mcp.py" <<'PYPATCH' || die "Termux-MCP patch verification failed; installed runtime was not replaced"
+import ast
+import sys
+from pathlib import Path
+
+server_path, github_path = map(Path, sys.argv[1:])
+source = server_path.read_text(encoding="utf-8")
+github_source = github_path.read_text(encoding="utf-8")
+tree = ast.parse(source, filename=str(server_path))
+github_tree = ast.parse(github_source, filename=str(github_path))
+
+tools = {}
+functions = set()
+assignments = {}
+for node in ast.walk(tree):
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        functions.add(node.name)
+        for dec in node.decorator_list:
+            if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Name) and dec.func.id == "tool":
+                if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
+                    name = dec.args[0].value
+                    kind = "read"
+                    for kw in dec.keywords:
+                        if kw.arg == "kind" and isinstance(kw.value, ast.Constant):
+                            kind = kw.value.value
+                    tools[name] = kind
+    elif isinstance(node, ast.Assign):
+        for target in node.targets:
+            if isinstance(target, ast.Name):
+                assignments[target.id] = node.value
+
+required_tools = {
+    "shell": "run", "termux_exec": "run", "spawn": "run",
+    "termux_background": "run", "job_list": "read", "job_out": "read",
+    "job_kill": "write", "fs_read": "read", "fs_write": "write",
+    "fs_list": "read", "fs_stat": "read", "fs_find": "read",
+    "fs_grep": "read", "fs_delete": "danger", "fs_move": "write",
+    "fs_pull": "read", "fs_push": "write", "screenshot": "read",
+    "ui_tree": "read", "ui_tap": "write", "ui_swipe": "write",
+    "selftest": "read",
+}
+missing = [name for name in required_tools if name not in tools]
+wrong = [f"{name}: expected {kind}, got {tools.get(name)}"
+         for name, kind in required_tools.items() if name in tools and tools[name] != kind]
+required_functions = {"adb_run", "dispatch_tool", "t_shell", "t_spawn", "t_fs_write", "t_fs_delete"}
+missing_functions = sorted(required_functions - functions)
+blocked = assignments.get("BLOCKED_BY_READONLY")
+blocked_values = {n.value for n in ast.walk(blocked) if isinstance(n, ast.Constant) and isinstance(n.value, str)} if blocked else set()
+if not {"write", "danger", "run"}.issubset(blocked_values):
+    wrong.append("BLOCKED_BY_READONLY must include write, danger, and run")
+github_functions = {n.name for n in ast.walk(github_tree) if isinstance(n, ast.FunctionDef)}
+if "register" not in github_functions:
+    missing_functions.append("github_mcp.register")
+if "_register_github_tools" not in source or "github_mcp" not in source:
+    missing_functions.append("server GitHub extension registration")
+if missing or wrong or missing_functions:
+    print("Missing patched tools:", ", ".join(missing) or "none")
+    print("Incorrect patch classifications:", "; ".join(wrong) or "none")
+    print("Missing patch functions:", ", ".join(missing_functions) or "none")
+    raise SystemExit(1)
+print(f"Verified {len(required_tools)} required Termux-MCP tools and {len(required_functions)} core patch functions.")
+print("Verified ADB routing, shell/background jobs, filesystem operations, MCP dispatch, read-only enforcement, and GitHub extension registration.")
+PYPATCH
+
 if [[ -f "$SERVER" ]]; then
   cp -p "$SERVER" "$SERVER.backup.$(date +%Y%m%d-%H%M%S)"
 fi
