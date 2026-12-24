@@ -1,6 +1,6 @@
 # Initial implementation audit
 
-This audit records the state observed before creating the independent Zmux workspace. It is not a security certification.
+This audit records the state observed before creating the Zmux workspace. It is not a security certification.
 
 ## Snapshot provenance
 
@@ -21,7 +21,7 @@ This audit records the state observed before creating the independent Zmux works
 - Device model reported as Infinix X6837.
 - Live server reported 57 registered tools.
 
-## Confirmed adaptation areas
+## Observed implementation areas
 
 - ADB helper selects exactly one authorized connected device.
 - Android screenshot capture uses `adb exec-out screencap -p`.
