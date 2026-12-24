@@ -27,12 +27,22 @@ Before running commands:
 2. Establish whether the user wants a fresh installation, an update, a repair, or only a connection guide. Do not treat those as interchangeable.
 3. Inspect the existing Termux environment before changing it.
 4. Explain any meaningful permission or network exposure before enabling it.
-5. Ask for explicit approval before consequential changes, including enabling write/shell tools, creating a public Zrok share, stopping an existing share, replacing an existing installation, or changing an existing MCP configuration.
+5. Ask for explicit approval before consequential changes, including creating a public Zrok share, stopping an existing share, replacing an existing installation, or changing an existing MCP configuration. The user has requested Termux read/write as the core installation mode; explain that shell commands run with normal Termux-user permissions.
 6. After each major stage, verify the result and report what was actually verified. Do not claim success merely because a command was issued.
 
 Do not make the user repeat facts already established in the current conversation or available from reliable project/device context. Do not repeatedly request screenshots or copied logs if direct inspection tools are available.
 
-## 3. Understand the components before installing
+## 3. Installation strategy: Termux first, Android later
+
+The first goal is a working AI-to-Termux connection as early as possible. Do not make Android Wireless debugging, ADB installation, device pairing, screenshots, or UI controls prerequisites for the first installation.
+
+**Stage 1 — Core Termux access (do this first):** install the MCP server and Flask dependency, start the authenticated local service, connect the AI assistant through its supported network route, and verify shell command execution plus filesystem read/write. The core install does not require `android-tools`, `adb pair`, `adb connect`, or a Zrok setup change. The installer defaults to Termux read/write so users can complete the useful connection before configuring phone controls. GitHub write actions remain separately blocked by default; root remains disabled.
+
+**Stage 2 — Android controls (optional, later):** only when the user wants phone screenshots, UI hierarchy, taps, swipes, app operations, or device diagnostics, install `android-tools`, enable Android Wireless debugging, pair, connect, and verify exactly one authorized device. Do not delay Stage 1 for this.
+
+**Stage 3 — Optional remote route:** if the AI client is cloud-hosted and cannot reach the local endpoint, determine the supported secure route. An existing approved private tunnel may be used; creating or changing a Zrok share is a separate explicit action.
+
+## 4. Understand the components before installing
 
 Zmux is composed of several distinct parts. Keep their responsibilities clear:
 
@@ -47,13 +57,13 @@ Zmux is composed of several distinct parts. Keep their responsibilities clear:
 
 Do not describe these components as one command or imply that the installer performs all of them automatically.
 
-## 4. Critical preservation and safety rules
+## 5. Critical preservation and safety rules
 
 - **Preserve existing installations.** The default Zmux runtime is `~/.local/share/zmux`. The installer is designed not to modify `~/phone-mcp`. Do not copy Zmux over `~/phone-mcp`, rename the old directory, delete the old server, or reuse an old launcher unless the user explicitly requests a migration and approves a verified plan.
 - **Do not assume old patches are present.** A pre-existing `~/phone-mcp/server.py` may contain user-specific changes that differ from the repository's current `server.py`. Compare versions, hashes, and relevant patch behavior before claiming compatibility. Never silently replace the working copy.
 - **Use the correct launcher.** The Zmux installer creates `~/zmux-start.sh` and `~/zmux-stop.sh`. A pre-existing `~/go.sh` may start another runtime, such as `~/phone-mcp/server.py`. Inspect a launcher before using it. Do not assume `go.sh` starts Zmux.
 - **Keep the default network boundary.** The intended safe default is host `127.0.0.1`, bearer authentication enabled, and root execution disabled. Do not change the listener to `0.0.0.0` or another externally reachable interface as a shortcut.
-- **Understand read-only mode.** The installer defaults to `PHONE_MCP_READONLY=1`. This is the safer starting point. It blocks tools classified as write/control operations. Enabling `--enable-control` changes that boundary and can permit device actions and shell/run capabilities. Explain the consequences and obtain explicit approval first. Shell commands execute as the normal Termux app user; they are not a sandbox.
+- **Understand core permissions.** The installer defaults to Termux read/write and shell/run access so the AI can actually work in Termux. Commands run as the normal Termux app user; they are not a sandbox. Root remains disabled. GitHub write tools are independently blocked by `PHONE_MCP_GITHUB_READONLY=1`. Use `--readonly` for inspection-only mode. Destructive filesystem deletion still requires `confirm=true`.
 - **Root stays disabled.** Do not enable root execution or recommend rooting the phone as part of ordinary setup.
 - **Protect credentials.** Never ask the user to paste a GitHub token, Zmux bearer token, Zrok token, password, pairing code, or OAuth secret into chat. Never print them in logs, tool output, screenshots, or a Git commit. If a secret is accidentally exposed, advise revoking/rotating it.
 - **Keep credential files private.** The GitHub token file should be `~/.config/zmux/github.token` with permissions `600`. Zmux runtime/config directories should remain private to the Termux user. Do not upload tokens, `config.env`, generated server tokens, logs, screenshots, or device-specific state to GitHub.
@@ -61,14 +71,14 @@ Do not describe these components as one command or imply that the installer perf
 - **No unrelated changes.** Do not alter other Termux services, ADB keys, Android settings, existing Zrok environments, firewall settings, or other MCP installations unless required and approved.
 - **Keep the phone lightweight.** Prefer on-demand screenshots and inspection, normal ADB actions, and modest polling. Do not add high-frequency screen streaming or background loops without a clear need and user approval.
 
-## 5. Pre-install inspection checklist
+## 6. Pre-install inspection checklist
 
 First inspect rather than immediately install. Determine:
 
 - Is the command being run inside the Termux app? The installer checks the Termux `PREFIX` and will stop outside Termux.
 - Is Python 3 available (`python3 --version`)?
 - Is `curl` available if the user needs the README's HTTP/bootstrap examples?
-- Is ADB installed (`adb version`)? If not, it can be installed with `pkg install android-tools` after the user approves package installation.
+- Do not require ADB for Stage 1. ADB presence is only relevant if the user is proceeding to the optional Android-controls stage.
 - Is the GitHub token file present, readable by the Termux user, and restricted to mode `600`? Check its existence and permissions only; never print its contents.
 - Does `~/phone-mcp` already exist? If so, record that it is a separate installation and preserve it.
 - Does `~/.local/share/zmux` already exist? If so, determine whether this is an update or repair. The installer makes timestamped backups of existing `server.py` and `github_mcp.py` files in that runtime directory before replacing them, but still inspect the current configuration and state first.
@@ -80,7 +90,6 @@ Useful read-only inspection commands:
 ```bash
 printf 'PREFIX=%s\n' "$PREFIX"
 python3 --version
-command -v adb && adb version
 command -v curl
 ls -ld "$HOME/phone-mcp" "$HOME/.local/share/zmux" 2>/dev/null || true
 if [ -f "$HOME/.config/zmux/github.token" ]; then
@@ -92,7 +101,7 @@ fi
 
 Do not run `cat` on credential files. Do not paste secrets into environment-variable assignments shown in chat or shell history.
 
-## 6. Prepare GitHub access for the private repository
+## 7. Prepare GitHub access for the private repository
 
 The installer needs to retrieve repository source files. For a private repository, it uses a fine-grained GitHub personal access token. The preferred local file is:
 
@@ -106,24 +115,24 @@ The token must be stored on the phone, not sent to the AI assistant. If the user
 chmod 600 ~/.config/zmux/github.token
 ```
 
-If the token does not exist, explain that the user must create a fine-grained token scoped only to the `hahaigotitfirst-glitch/termux-remote-ai` repository. Grant only the permissions required for the intended features. The GitHub extension may use repository metadata, contents, pull requests, issues, releases, and Actions. Read-only operations need read permissions; actions that create or edit repository resources need the corresponding write permission. Do not grant organization-wide or all-repository access just for convenience. Do not invent a token value or request it in chat.
+If the token does not exist, explain that the user must create a fine-grained token scoped only to the `hahaigotitfirst-glitch/termux-remote-ai` repository. For the initial installer download, grant only **Metadata: read-only** and **Contents: read-only**. GitHub mutation tools remain blocked by `PHONE_MCP_GITHUB_READONLY=1`; do not grant GitHub write permissions just to enable Termux filesystem writes. If a later GitHub-write stage is intentionally introduced, grant only the matching repository-scoped write permissions then. Do not grant organization-wide or all-repository access. Do not invent a token value or request it in chat.
 
 The installer checks `ZMUX_GITHUB_TOKEN` first, then the local token file. Prefer the file so the token is not exposed in command history. If the file is absent or invalid, stop and resolve authentication locally. Do not switch to an unauthenticated download path and claim that it worked for a private repository.
 
-## 7. Install required Termux packages
+## 8. Install required Termux packages
 
-Only install packages that are missing. With the user's approval, a typical prerequisite command is:
+Only install packages that are missing. For the first Termux-only stage, the core prerequisites are:
 
 ```bash
 pkg update
-pkg install python android-tools curl
+pkg install python curl
 ```
 
-The installer checks for Flask and attempts to install it with Python pip if it is missing. Do not separately install a large collection of packages without a demonstrated need. If package installation fails, capture the exact error without exposing credentials and diagnose it before continuing.
+Do not install `android-tools` yet. The installer checks for Flask and attempts to install it with Python pip if it is missing. Do not separately install a large collection of packages without a demonstrated need. If package installation fails, capture the exact error without exposing credentials and diagnose it before continuing.
 
-## 8. Pair Android Wireless debugging and connect ADB
+## 9. Optional later stage: pair Android Wireless debugging and connect ADB
 
-ADB pairing is performed by Android's Wireless debugging feature. It is not performed by `setup.sh`.
+Skip this entire section during the initial Termux connection. ADB pairing is performed by Android's Wireless debugging feature. It is not performed by `setup.sh`. Only return here after Stage 1 is working and the user wants phone-control tools. First install ADB with `pkg install android-tools`, then use the current Android pairing dialog values.
 
 1. On the Android phone, open Settings and enable Developer options if they are not already enabled. The exact menu labels can vary by Android version and device manufacturer.
 2. Open Developer options and enable **Wireless debugging**.
@@ -154,7 +163,7 @@ The displayed ports may change when Wireless debugging is toggled, the phone rec
 
 ADB pairing and connection are distinct from Zrok. ADB connects Termux to the Android device's debugging service; Zrok optionally provides an external route to the Zmux HTTP service.
 
-## 9. Download and run the installer safely
+## 10. Download and run the installer safely
 
 Use the bootstrap procedure documented in the repository README. It reads the local GitHub token file and requests the raw `setup.sh` content through the authenticated GitHub Contents API. It writes the installer to a temporary file, runs it with Bash, and removes the temporary file afterward. Read the current README bootstrap before executing it; do not silently substitute a different URL, repository, branch, or token-handling method.
 
@@ -167,11 +176,12 @@ bash setup.sh [options]
 Supported options:
 
 - `--no-start` — install/update the files but do not start the server immediately.
-- `--enable-control` — disable read-only mode, enabling write and shell/run tools. This is a meaningful permission change; use only after explicit user approval.
+- `--readonly` — use inspection-only mode; disables shell/run and write tools.
+- `--enable-control` — legacy alias; enables Termux shell/run and write tools (the default core mode).
 - `--port PORT` — select a local HTTP port. The default is `8001`.
 - `--help` — show the installer's own help.
 
-For a cautious first installation, retain read-only mode and use `--no-start`. If the user explicitly approves phone-control and shell/run permissions, the installer may be invoked with both `--enable-control` and `--no-start`. Explain that the latter does not make the shell tools sandboxed; they run with the Termux app user's permissions.
+For the normal first installation, use the default mode and let the service start. This gives the user Termux shell and filesystem read/write without waiting for ADB setup. Explain that shell tools are not sandboxed; they run with the Termux app user's permissions. Use `--readonly --no-start` only when the user explicitly wants an inspection-only installation.
 
 The installer performs these actions:
 
@@ -182,14 +192,14 @@ The installer performs these actions:
 5. Downloads `server.py` and `github_mcp.py` from the selected repository and branch. It uses the authenticated GitHub API when a token is available; otherwise it attempts raw GitHub downloads, which will not work for a private repository without access.
 6. Compiles the downloaded Python files to catch syntax errors before installing them.
 7. Backs up existing `server.py` and `github_mcp.py` in the Zmux runtime directory, then installs the new copies with restrictive file permissions.
-8. Writes `config.env` with host `127.0.0.1`, the chosen port, bearer authentication enabled, the selected read-only setting, and root execution disabled.
+8. Writes `config.env` with host `127.0.0.1`, the chosen port, bearer authentication enabled, Termux read/write enabled by default, GitHub writes separately blocked, and root execution disabled.
 9. Creates `~/zmux-start.sh` and `~/zmux-stop.sh` with restrictive permissions.
 10. Runs the Termux-MCP patch integration gate before replacing installed runtime files. The gate checks that the downloaded server includes ADB-backed device access, shell and background-job tools, filesystem operations, MCP dispatch, correct read-only classifications, and GitHub extension registration. It aborts before replacing runtime files if a required capability is missing or has the wrong permission classification.
 11. Starts the server unless `--no-start` was supplied.
 
-Important: the patch set is integrated into the repository’s `server.py`, and `setup.sh` validates it before installation. It does not copy arbitrary local changes from another Termux MCP directory. The current screenshot implementation uses binary ADB `exec-out screencap -p`, with optional FFmpeg/Netpbm optimization when those packages are installed. A separate earlier Scrcpy-frame screenshot-fast experiment and an AMS/scrcpy bridge (`android_mcp_tools` / `android_mcp_call`) belonged to other project paths, not this 57-tool `server.py`. Their source directories are not present in the current Termux workspace, so neither integration is included in this installer; do not claim either is installed. It does not pair ADB, run `adb connect`, configure the AI client's MCP connection, or create a Zrok share.
+Important: the patch set is integrated into the repository’s `server.py`, and `setup.sh` validates it before installation. It does not copy arbitrary local changes from another Termux MCP directory. The first-stage Termux shell and filesystem tools work without ADB. The current optional screenshot implementation uses binary ADB `exec-out screencap -p`, with optional FFmpeg/Netpbm optimization when those packages are installed. A separate earlier Scrcpy-frame screenshot-fast experiment and an AMS/scrcpy bridge (`android_mcp_tools` / `android_mcp_call`) belonged to other project paths, not this 57-tool `server.py`. Their source directories are not present in the current Termux workspace, so neither integration is included in this installer; do not claim either is installed. It does not pair ADB, run `adb connect`, configure the AI client's MCP connection, or create a Zrok share. These are separate stages.
 
-## 10. Verify the installed files and configuration
+## 11. Verify the installed files and configuration
 
 After installation, verify these expected paths (unless a custom runtime directory was deliberately configured):
 
@@ -215,11 +225,12 @@ The expected configuration values are:
 PHONE_MCP_HOST=127.0.0.1
 PHONE_MCP_PORT=8001
 PHONE_MCP_AUTH=1
-PHONE_MCP_READONLY=1
+PHONE_MCP_READONLY=0
+PHONE_MCP_GITHUB_READONLY=1
 PHONE_MCP_ALLOW_ROOT=0
 ```
 
-The port may differ if the user chose `--port` or `ZMUX_PORT`. The read-only value is `0` only if the user explicitly selected `--enable-control`. Do not paste the entire config file into chat if it contains any user-added secret or sensitive value. Inspect only the required keys and redact anything else.
+The port may differ if the user chose `--port` or `ZMUX_PORT`. The normal core value is `PHONE_MCP_READONLY=0` (Termux read/write). `PHONE_MCP_GITHUB_READONLY=1` keeps GitHub mutations blocked independently. `--readonly` changes the core value to `1`. Do not paste the entire config file into chat if it contains any user-added secret or sensitive value. Inspect only the required keys and redact anything else.
 
 The Zmux server bearer token is generated on first server start and stored at:
 
@@ -229,7 +240,7 @@ The Zmux server bearer token is generated on first server start and stored at:
 
 Treat this token as a password. Do not display it, commit it, or send it in chat. The GitHub token and Zmux token are two different credentials with different purposes.
 
-## 11. Start, stop, and health-check Zmux
+## 12. Start, stop, and health-check Zmux
 
 Start the managed Zmux service with:
 
@@ -257,11 +268,11 @@ Inspect recent logs if necessary:
 tail -n 80 ~/.local/share/zmux/server.log
 ```
 
-A health endpoint response is useful for confirming that the local HTTP service is running. It does not by itself prove that ADB is authorized, that every phone action works, that GitHub authentication works, or that an external AI client can reach the service. Verify those capabilities separately.
+A health endpoint response is useful for confirming that the local HTTP service is running. It does not by itself prove that the external AI client can reach the service. During Stage 1, verify Termux shell and filesystem read/write. ADB authorization and phone actions are intentionally deferred until Stage 2; GitHub authentication and repository actions are separate.
 
 Do not use a previous `~/go.sh` script without inspecting it. The intended Zmux launcher is `~/zmux-start.sh`. A legacy launcher may point to a different server and port. Never kill an unknown process to free port `8001`; inspect the process and ask before stopping a service that may belong to another project.
 
-## 12. Connect the AI assistant's MCP client
+## 13. Connect the AI assistant's MCP client
 
 After the local server is healthy, configure the AI assistant or MCP client using the connection method that the specific client supports. Do not assume all AI products support the same transport, authentication headers, local-network access, or remote tunnel configuration.
 
@@ -279,20 +290,22 @@ Authorization: Bearer <ZMUX_SERVER_TOKEN>
 
 The placeholder above is not a real token. Obtain the token locally from the protected token file only through a secure client-configuration process. Never paste the token into a normal chat message. Avoid putting it in a command-line argument, URL query string, screenshot, shared log, or shell history. If the AI assistant is cloud-hosted, `127.0.0.1` refers to the cloud environment, not the Android phone. A local-only URL will not magically become reachable from a remote service.
 
-Before declaring setup complete, verify all of the following independently:
+For Stage 1, verify the local server, the AI client connection, authentication, tool discovery, a harmless shell command, and a filesystem read/write test in a temporary test directory. Do not start ADB setup until these work. Before declaring the core setup complete, verify all of the following independently:
 
 - The Zmux server process is running.
 - The local health endpoint responds.
 - The intended MCP client can reach the endpoint using the supported network path.
 - Authentication succeeds without exposing the token.
 - The client discovers the expected tools.
-- Read-only restrictions match the user's chosen security setting.
+- Termux shell and filesystem read/write work as requested (or read-only mode is explicitly selected).
+- GitHub mutation tools remain blocked unless separately configured.
+- Android tools are deferred; ADB pairing is not part of the Stage 1 completion criteria.
 - A harmless read-only tool can be called and its result matches the actual device state.
 - If phone actions are enabled, obtain approval for a low-impact test and verify the resulting phone state afterward.
 
 If the assistant cannot reach localhost, do not immediately bind the server to all interfaces. First establish whether the MCP client runs locally, remotely, or in a hosted environment and choose a secure supported route.
 
-## 13. Optional Zrok 2 remote access
+## 14. Optional Zrok 2 remote access
 
 Zrok is optional. A working local Zmux installation does not require Zrok. Do not create a share just because the user mentions Zrok in a setup checklist; confirm they want remote access and explain the exposure first.
 
@@ -325,17 +338,17 @@ A Zrok tunnel and an ADB connection solve different problems. Zrok can provide a
 
 If the user only wants local access, skip this entire section's live operations. The installer itself does not create a Zrok share.
 
-## 14. GitHub MCP extension
+## 15. GitHub MCP extension
 
 `github_mcp.py` is installed alongside `server.py` and is loaded by the Zmux server when available. It uses Python's standard library and the GitHub REST API. It is not the same thing as an official ChatGPT GitHub connector.
 
 The extension's credential is read from `~/.config/zmux/github.token` or, if configured, `ZMUX_GITHUB_TOKEN`. The token is not the Zmux bearer token. The extension includes tools for repository status and metadata, browsing and reading files, branches and commits, pull requests, issues and comments, releases, and GitHub Actions workflows/runs/dispatch. The exact available tools should be confirmed from the running server rather than assumed from an old list.
 
-In read-only mode, write operations are blocked by Zmux's read-only policy. If the user wants the assistant to create or edit repository content, explain the implications and obtain approval before changing the mode. Keep the GitHub token scoped to this repository and to the permissions needed for the chosen actions. Never ask the user to paste it into chat.
+GitHub mutation tools are blocked independently by `PHONE_MCP_GITHUB_READONLY=1`, even when Termux shell and filesystem writes are enabled. Keep GitHub writes separate; do not weaken this setting just to enable Termux access. Keep the GitHub token scoped to this repository and to the permissions needed for the chosen actions. Never ask the user to paste it into chat.
 
 When modifying repository files, preserve unrelated user changes. Inspect diffs, run applicable tests, check syntax, and verify the published GitHub contents. Do not perform force pushes or rewrite history unless the user explicitly asks and approves the exact plan. Prefer the project's established authenticated GitHub API workflow if local Git history is unrelated to the remote branch.
 
-## 15. Troubleshooting guide
+## 16. Troubleshooting guide
 
 **Installer says it is not running inside Termux**
 
@@ -407,7 +420,7 @@ When modifying repository files, preserve unrelated user changes. Inspect diffs,
 - Confirm repository scope and token permissions for the requested operation.
 - Remember that read-only mode blocks GitHub write operations.
 
-## 16. Completion checklist and hand-off report
+## 17. Completion checklist and hand-off report
 
 Do not say “everything is working” until the relevant items below have been tested. Report each item as **verified**, **not tested**, or **blocked**, and briefly state the evidence.
 
@@ -421,20 +434,23 @@ Do not say “everything is working” until the relevant items below have been 
 - [ ] Configuration host is `127.0.0.1`.
 - [ ] Bearer authentication is enabled.
 - [ ] Root execution is disabled.
-- [ ] Read-only setting matches the user's explicit choice.
+- [ ] Termux read/write mode matches the requested core setup (default `PHONE_MCP_READONLY=0`).
+- [ ] GitHub mutations remain blocked (`PHONE_MCP_GITHUB_READONLY=1`).
 - [ ] Start/stop helper scripts exist and have restrictive permissions.
 - [ ] Zmux process and local health endpoint verified.
-- [ ] ADB pairing completed, if needed.
-- [ ] ADB connection verified as `device`, if needed.
+- [ ] Termux shell command execution verified.
+- [ ] Filesystem read and write verified in a temporary test location.
+- [ ] ADB pairing completed only if proceeding to optional Android controls.
+- [ ] ADB connection verified as `device`, only if proceeding to optional Android controls.
 - [ ] MCP client connection and tool discovery verified.
-- [ ] A harmless read-only tool call verified against actual device state.
+- [ ] A harmless Termux shell command and filesystem read/write test verified in a temporary path.
 - [ ] Any enabled control action tested only with approval and verified afterward.
 - [ ] Zrok remains unused unless explicitly requested and approved.
 - [ ] Credentials were not printed, pasted into chat, or committed.
 
-At hand-off, provide a concise summary of what was installed, where it lives, which launcher to use, the actual configured port and read-only state, what was verified, and what remains untested. Do not include tokens or private share URLs. Clearly distinguish a local health check from a successful remote MCP connection and distinguish mocked/offline tests from live ADB or Zrok operations.
+At hand-off, provide a concise summary of what was installed, where it lives, which launcher to use, the actual configured port and Termux read/write state, what was verified, and what remains untested. Do not include tokens or private share URLs. Clearly distinguish a local health check from a successful remote MCP connection and distinguish mocked/offline tests from live ADB or Zrok operations.
 
-## 17. Quick reference
+## 18. Quick reference
 
 | Task | Command / location | Important note |
 |---|---|---|
