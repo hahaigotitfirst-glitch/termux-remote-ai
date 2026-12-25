@@ -271,6 +271,15 @@ except Exception as _github_import_error:  # keep phone-control server available
     print(f"[Zmux] GitHub extension unavailable: {_github_import_error}", file=sys.stderr)
 
 
+# Optional Composio gateway: live tool discovery/execution via the Composio REST API.
+# Credentials stay in config.env/environment; the Android MCP core remains independent.
+try:
+    from composio_mcp import register as _register_composio_tools
+    _register_composio_tools(tool, text, CONFIG, TOOLS)
+except Exception as _composio_import_error:
+    print(f"[Zmux] Composio extension unavailable: {_composio_import_error}", file=sys.stderr)
+
+
 # Optional official Chrome DevTools MCP bridge. It is lazy-started on tools/list,
 # runs as a managed stdio child of Zmux, and never exposes a public CDP port.
 try:
