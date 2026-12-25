@@ -2,7 +2,7 @@
 
 **A Termux-first MCP bridge, with optional Android controls.**
 
-Zmux starts by connecting an AI assistant to Termux: shell command execution, background jobs, and filesystem read/write. Android phone controls (ADB screenshots, UI inspection, taps, swipes, app operations, and diagnostics) are a later optional stage. Users should not need to pair ADB or install Android tools just to get Termux access working.
+Zmux connects an AI assistant to Termux. Read-only access is the default; shell command execution, background jobs, and filesystem read/write are enabled only with the explicit --enable-control option. The main MCP endpoint uses a private query token; phone approval is disabled by default. Android phone controls (ADB screenshots, UI inspection, taps, swipes, app operations, and diagnostics) are a later optional stage. Users should not need to pair ADB or install Android tools just to get Termux access working.
 
 > **Status: experimental.** The installer and regression tests are implemented, but this project is still under active development. Do not expose it to an untrusted network or run it with an unreviewed configuration.
 
@@ -14,18 +14,22 @@ Zmux starts by connecting an AI assistant to Termux: shell command execution, ba
 - UI hierarchy inspection and tap, swipe, scroll, text, and key actions.
 - App management, device information, battery diagnostics, and other Android tools.
 - Termux shell and background-job tools.
-- Bearer-token authentication for the main MCP endpoint.
+- Query-token authentication on the main `/mcp` endpoint; the token is stored privately in the Zmux runtime directory.
 - A separate, token-authenticated AI collaboration endpoint (`/collab/mcp`).
 - Optional GitHub REST integration with repository browsing, file reads, branch/commit inspection, pull requests, issues, releases, and GitHub Actions.
-- Output truncation, audit logging, and confirmation checks for selected destructive operations.
+- Optional official Chrome DevTools MCP integration: browser navigation, DOM snapshots, screenshots, console/network inspection, form input, and debugging through Zmux.
+- Optional Memory MCP bridge, which exposes the locally installed `memory-mcp` tools when that CLI is available.
+- Built-in Zmux Intelligence Layer for tool discovery, guarded dispatch, health checks, and recovery guidance.
+- Optional Shizuku shell backend (`rish`) and Skillet skill-discovery bridge; both remain unavailable unless their local backends are installed and reachable.
+- Output truncation, audit logging, and an optional local-browser approval flow (disabled by default).
 
-The phone-control baseline reported 57 tools and passed its self-test on an Infinix X6837 running Android 13. The optional GitHub extension adds 21 tools. That is a test environment, not a compatibility guarantee.
+The phone-control baseline reports 57 core tools. The optional GitHub extension adds 22 tools, including a batch publishing transaction. When Chrome DevTools MCP is available, Zmux lazily starts the official stdio server and exposes its tools with the `chrome_` prefix; the tested integration adds 38 Chrome tools. Browser debugging is opt-in by availability: Chrome must be running and its Android DevTools socket forwarded to `127.0.0.1:9223`.
 
 ## Security status
 
-This snapshot is **not yet certified or ready for distribution**. The core installer defaults to bearer authentication enabled, Termux shell/filesystem read-write enabled, GitHub mutations separately blocked, and root execution disabled. Shell commands run with the Termux app user's permissions; this is not a sandbox. Use `--readonly` for inspection-only mode. Destructive filesystem deletion still requires `confirm=true`.
+This project is experimental and is not a security sandbox. The installer defaults to query-token authentication, read-only mode enabled, phone-side approval disabled, GitHub mutations blocked, and root execution disabled. Use the explicit --enable-control option only when you deliberately want shell/run and write tools. Phone approval is disabled by default; enable PHONE_MCP_APPROVAL_REQUIRED=1 only if you explicitly want the extra confirmation gate. Shell commands still run as the Termux app user and can access files available to that user, including the optional GitHub token and AI-collaboration tokens. Phone approval is a user-presence check, not an OS sandbox.
 
-Never commit `config.env`, tokens, collaboration credentials, logs, screenshots, device-specific state, or tunnel credentials. The `.gitignore` excludes the expected runtime paths, but every commit must still be reviewed before pushing. Keep the listener bound to `127.0.0.1` unless you have deliberately configured and secured a private transport.
+Never commit config files, tokens, collaboration credentials, logs, screenshots, device-specific state, or tunnel credentials. Keep the listener bound to 127.0.0.1 unless you have deliberately configured and secured a private transport.
 
 ## Upstream acknowledgement
 
@@ -45,48 +49,41 @@ This repository contains code based on `jhonneiber/termux-phone-mcp` v2.2.0. The
 
 ## Install on Termux
 
-The installer is intentionally local-only: it does not create a public tunnel and does not touch an existing ~/phone-mcp installation. Because this repository is private, the installer and its source files must be fetched through the authenticated GitHub API.
+The repository is public. Users do not need a GitHub token to download or install Zmux.
 
-First save a fine-grained token restricted to this repository at `~/.config/zmux/github.token` with mode `600` (see Optional GitHub integration below). Then bootstrap `setup.sh` without putting the token in shell history or command-line arguments:
+From Termux, download and run the installer:
 
-    python3 - <<'PYBOOTSTRAP'
-    from pathlib import Path
-    from urllib.request import Request, urlopen
-    import os, stat, subprocess, tempfile
-    token_file = Path.home() / ".config/zmux/github.token"
-    if not token_file.is_file() or stat.S_IMODE(token_file.stat().st_mode) & 0o077:
-        raise SystemExit("Save your GitHub token at ~/.config/zmux/github.token with chmod 600 first")
-    token = token_file.read_text().strip()
-    request = Request(
-        "https://api.github.com/repos/hahaigotitfirst-glitch/termux-remote-ai/contents/setup.sh?ref=main",
-        headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github.raw", "X-GitHub-Api-Version": "2022-11-28"},
-    )
-    with urlopen(request, timeout=30) as response:
-        script = response.read(1024 * 1024 + 1)
-    if len(script) > 1024 * 1024:
-        raise SystemExit("Installer exceeds the 1 MiB safety limit")
-    fd, path = tempfile.mkstemp(prefix="zmux-setup-", suffix=".sh")
-    try:
-        with os.fdopen(fd, "wb") as output:
-            output.write(script)
-        subprocess.run(["bash", path], check=True)
-    finally:
-        os.unlink(path)
-    PYBOOTSTRAP
+    curl -fsSL https://raw.githubusercontent.com/hahaigotitfirst-glitch/termux-remote-ai/main/setup.sh -o setup.sh
+    bash setup.sh
 
-The installer itself then retrieves `server.py` and `github_mcp.py` through the authenticated GitHub API using the same token file. Before replacing any installed Zmux runtime files, it runs a Termux-MCP patch integration gate: it parses the downloaded Python sources and verifies the exact 57-tool inventory from the previously verified live runtime, key tool permission classifications, required implementation functions, and behavioral fingerprints for ADB device selection, binary screenshots, UI hierarchy retries, app/device controls, read-only diagnostics, bounded UI actions, destructive confirmations, collaboration authentication, root-disabled defaults, read-only enforcement, and GitHub extension registration. Installation stops before replacing runtime files if a tool, required behavior, or security classification is missing or changed. The patched implementation is shipped in the repository server source; the installer verifies and installs that implementation rather than attempting fragile text edits against an arbitrary upstream version. It installs the runtime under ~/.local/share/zmux, creates ~/zmux-start.sh and ~/zmux-stop.sh, and binds the HTTP server to 127.0.0.1:8001. Bearer authentication is required, Termux read/write is enabled, GitHub write actions remain blocked, and root execution is disabled by default. The Zmux server token is generated on first start at ~/.local/share/zmux/token; keep it private.
+The default installation is read-only. After reviewing the security implications, opt into full Termux shell/run and write tools with:
 
-Use `--readonly` if you deliberately want inspection-only mode; `--enable-control` remains as a legacy alias for enabling Termux write/run access. Use `--no-start` to install without starting the server, or add `--port 8010` to choose another local port. The installer installs Flask with Termux Python pip if it is missing. Android controls are a later stage: install `android-tools`, then pair/connect ADB only when you are ready to use phone-control tools.
+    bash setup.sh --enable-control
+
+Phone-side approval is disabled by default. GitHub mutations are separately disabled by default; add `--enable-github-writes` to enable the GitHub write tools. The installer downloads `server.py`, `github_mcp.py`, `chrome_mcp.py`, `memory_mcp.py`, and `intelligence/intelligence_mcp.py`, verifies the implementation before replacing runtime files, installs under ~/.local/share/zmux, creates ~/zmux-start.sh and ~/zmux-stop.sh, binds to 127.0.0.1:8002 by default, requires a query token for the main MCP endpoint, and leaves root disabled. The MCP client endpoint must include `?token=<private-token>`; keep the complete URL secret. The token is stored at `~/.local/share/zmux/token` and must never be pasted into chat or committed. The main MCP endpoint does not use browser pairing, a one-time MCP code, OAuth, or a session cookie. Configure the MCP client with the private query-token URL. The installer also installs the Chrome, Memory, and Intelligence integration modules. Shizuku and Skillet are optional external backends and are not installed automatically.
+
+Use --no-start to install without starting the server, or add --port 8010 to choose another local port. Android controls are optional later: install android-tools, then pair/connect ADB only when you are ready to use phone-control tools.
 
 ## Optional GitHub integration
 
-The GitHub extension uses only Python's standard library and GitHub's REST API. It does not depend on the built-in ChatGPT GitHub connector. Its credential is read from `~/.config/zmux/github.token` (preferred) or `ZMUX_GITHUB_TOKEN`. The token is never returned by a tool or written to the repository. Keep the file mode at `600`.
+The optional GitHub extension uses only Python's standard library and GitHub's REST API. It does not depend on the built-in ChatGPT GitHub connector. Its credential is read from ~/.config/zmux/github.token (preferred) or ZMUX_GITHUB_TOKEN. Keep the file mode at 600.
 
-For the initial installer download, the fine-grained token only needs **Metadata: read-only** and **Contents: read-only**, scoped to this repository. The optional GitHub extension exposes 21 tools for repository browsing, branches, pull requests, issues, releases, and Actions. Its mutation tools remain blocked by `PHONE_MCP_GITHUB_READONLY=1`, even while Termux shell and filesystem writes are enabled. Do not grant GitHub write permissions just to obtain Termux read/write access; add them only if GitHub write workflows are intentionally enabled later.
+The public installer needs no token. For GitHub browsing, use a fine-grained token restricted to this repository with Metadata: read-only and Contents: read-only. If GitHub write tools are deliberately enabled with `--enable-github-writes`, grant only the minimum GitHub permissions needed for the chosen actions (for repository file updates, Contents: read and write; Metadata: read-only). The extension permits only the HTTP methods used by its explicitly defined tools: GET, HEAD, POST, PUT, PATCH, and DELETE. Not every method has a corresponding MCP tool. GitHub mutations remain blocked unless `PHONE_MCP_GITHUB_READONLY=0`; physical phone approval is optional and disabled by default; use `github_publish_transaction` to publish multiple files and optionally open a pull request in one transaction.
 
-The extension does not provide unrestricted account access. The token is restricted to one repository. The current core installation needs only read permissions. If GitHub mutation workflows are enabled in a future stage, grant only the matching repository-scoped write permissions at that time.
+Shell commands run with the Termux app user identity and can read any token file that identity can access, including the GitHub PAT and collaboration endpoint tokens. A write-capable GitHub token increases risk: a shell command could use it directly, outside the GitHub MCP tool layer. Keep shell access read-only when possible, restrict the PAT to this repository, and never grant permissions unrelated to the intended GitHub actions.
 
+## Optional Chrome DevTools integration
+
+Install Node.js/npm in Termux and make sure Chrome is open on Android. Forward Chrome's local DevTools socket:
+
+    adb forward tcp:9223 localabstract:chrome_devtools_remote
+
+Restart Zmux, then refresh the MCP tool list. Zmux starts `chrome-devtools-mcp@1.17.0` as a managed stdio child on the first `tools/list` request and exposes its tools as `chrome_list_pages`, `chrome_take_snapshot`, `chrome_navigate_page`, and so on. The process is shut down with Zmux; its logs are written to `~/.local/share/zmux/logs/chrome-devtools-mcp.log`. Usage statistics are disabled and screenshots default to JPEG with mobile-friendly size/quality limits.
+
+The Chrome debugging endpoint remains bound to localhost and must not be exposed through a public tunnel. The bridge can inspect and modify browser content, including authenticated pages; treat its tools as privileged browser access. Keep the ADB forward local and remove it when browser debugging is not needed:
+
+    adb forward --remove tcp:9223
 
 ### Screenshot implementation note
 
-The integrated 57-tool Termux-MCP server currently captures screenshots with binary `adb exec-out screencap -p` and can optionally optimize large images when FFmpeg or Netpbm tools are installed. A separate earlier Scrcpy-frame screenshot-fast experiment and an AMS/scrcpy bridge (`android_mcp_tools` / `android_mcp_call`) belonged to other project paths, not this 57-tool `server.py`. Their source directories are not present in the current Termux workspace, so neither integration is included in this installer; do not describe either as installed.
+The 57-tool Termux-MCP core captures screenshots with binary `adb exec-out screencap -p` and can optionally optimize large images when FFmpeg or Netpbm tools are installed. Chrome DevTools screenshots are a separate browser-page capture path supplied by the official Chrome DevTools MCP server.

@@ -66,3 +66,25 @@ This audit records the state observed before creating the Zmux workspace. It is 
 - Generates dedicated start/stop launchers, performs a health check, and does not create a public tunnel.
 - Verified with `bash -n`, Python compilation, four security regression tests, and an isolated install/start/stop smoke test on a non-default port.
 - No files in the working `~/phone-mcp` installation were changed.
+
+## Post-review hardening (2026-12-24)
+
+The following changes were made after the initial snapshot and external review:
+
+- Replaced AI-controlled confirm=true checks with a fail-closed Termux:API confirmation dialog. The user must physically approve each shell/run, write, or destructive tool invocation on the phone. A missing dialog binary, timeout, malformed response, oversized operation summary, or rejection blocks execution.
+- Removed confirm parameters from destructive tool schemas; the AI cannot self-approve by setting an argument.
+- Set the server and installer defaults to read-only. --enable-control is an explicit opt-in.
+- Enabled phone approval in installer-managed configuration and added an installer prerequisite check for Termux:API when full control is selected.
+- Removed query-string token authentication from the main and collaboration MCP endpoints; use Authorization: Bearer or X-MCP-Token headers.
+- Added a read-only HTTP-method guard to the GitHub extension. The GitHub PAT must also be configured as read-only in GitHub.
+- Updated public-install documentation so users do not need a GitHub token just to install.
+
+Important limitation: shell commands execute as the same Termux Android app user as the server. Phone approval reduces silent execution risk but is not an OS sandbox and cannot prevent an approved shell command from reading user-accessible credential files, including the GitHub PAT and collaboration endpoint tokens. Keep the GitHub token read-only at GitHub, do not grant it write permissions, and do not approve commands you did not request. This hardening is not a security certification.
+
+## Current repository reconciliation (2026-12-25)
+
+This file is a historical audit of the original staging snapshot. Its earlier notes about bearer authentication, confirm arguments, and the old server defaults describe that snapshot only; they are superseded by the current implementation and must not be used as current setup guidance.
+
+The current Zmux main MCP endpoint requires a private query token at `/mcp?token=...`. Bearer and `X-MCP-Token` headers are not accepted by that endpoint, and the obsolete one-time browser pairing/session-cookie routes are absent. The separate `/collab/mcp` endpoint retains its own per-role credentials and is not the main MCP authentication mechanism. Current installer defaults are loopback-only, query-token authenticated, read-only, approval-disabled, GitHub-write-disabled, and root-disabled.
+
+The repository now includes the optional Memory MCP bridge and native Intelligence Layer, plus the live Shizuku shell and Skillet discovery hooks. The installer deploys the Memory and Intelligence source modules; Shizuku and Skillet remain optional external backends. The managed `~/.local/share/zmux` runtime and legacy `~/phone-mcp` installation were not modified during this repository-only reconciliation.

@@ -8,16 +8,18 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from urllib.parse import parse_qs, urlsplit
 
 TEST_TOKEN = "zmux-simulation-only-token"
 
 
 class BackendHandler(BaseHTTPRequestHandler):
     def do_POST(self):
-        if self.path != "/mcp":
+        parsed = urlsplit(self.path)
+        if parsed.path != "/mcp":
             self.send_error(404)
             return
-        if self.headers.get("Authorization") != f"Bearer {TEST_TOKEN}":
+        if parse_qs(parsed.query).get("token", [""])[0] != TEST_TOKEN:
             self.send_error(401, "Unauthorized")
             return
         length = int(self.headers.get("Content-Length", "0"))
@@ -42,7 +44,6 @@ class SimulatedZrokEdge(BaseHTTPRequestHandler):
             self.backend_url + self.path,
             data=body,
             headers={
-                "Authorization": self.headers.get("Authorization", ""),
                 "Content-Type": self.headers.get("Content-Type", "application/json"),
             },
             method="POST",
@@ -87,11 +88,11 @@ class ZrokSimulationTests(unittest.TestCase):
         cls.edge.server_close()
         cls.backend.server_close()
 
-    def post(self, auth=None, path="/mcp"):
+    def post(self, token=None, path="/mcp"):
         headers = {"Content-Type": "application/json"}
-        if auth is not None:
-            headers["Authorization"] = auth
-        request = Request(self.edge_url + path, data=b'{"jsonrpc":"2.0"}', headers=headers, method="POST")
+        separator = "&" if "?" in path else "?"
+        target = self.edge_url + path + (separator + "token=" + token if token is not None else "")
+        request = Request(target, data=b'{"jsonrpc":"2.0"}', headers=headers, method="POST")
         try:
             with urlopen(request, timeout=3) as response:
                 return response.status, response.read()
@@ -101,37 +102,48 @@ class ZrokSimulationTests(unittest.TestCase):
             finally:
                 exc.close()
 
-    def test_public_share_forwards_authenticated_mcp_request(self):
-        status, body = self.post(f"Bearer {TEST_TOKEN}")
+    def test_public_share_forwards_query_token(self):
+        status, body = self.post(TEST_TOKEN)
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["ok"])
 
-    def test_mcp_bearer_auth_survives_tunnel_forwarding(self):
-        status, _ = self.post("Bearer wrong-token")
+    def test_wrong_query_token_is_rejected_by_backend(self):
+        status, _ = self.post("wrong-token")
         self.assertEqual(status, 401)
 
-    def test_missing_bearer_is_rejected_by_backend(self):
+    def test_bearer_header_is_not_used_as_authentication(self):
+        request = Request(self.edge_url + "/mcp", data=b'{"jsonrpc":"2.0"}',
+                          headers={"Authorization": f"Bearer {TEST_TOKEN}"}, method="POST")
+        try:
+            with urlopen(request, timeout=3) as response:
+                status = response.status
+        except HTTPError as exc:
+            status = exc.code
+            exc.close()
+        self.assertEqual(status, 401)
+
+    def test_missing_query_token_is_rejected_by_backend(self):
         status, _ = self.post()
         self.assertEqual(status, 401)
 
     def test_wrong_path_is_rejected(self):
-        status, _ = self.post(f"Bearer {TEST_TOKEN}", "/not-mcp")
+        status, _ = self.post(TEST_TOKEN, "/not-mcp")
         self.assertEqual(status, 404)
 
     def test_forwarder_reports_bad_gateway_when_backend_is_down(self):
         previous = SimulatedZrokEdge.backend_url
         SimulatedZrokEdge.backend_url = "http://127.0.0.1:1"
         try:
-            status, _ = self.post(f"Bearer {TEST_TOKEN}")
+            status, _ = self.post(TEST_TOKEN)
             self.assertEqual(status, 502)
         finally:
             SimulatedZrokEdge.backend_url = previous
 
     def test_public_share_command_contract(self):
         # Mirrors the known-safe local-target invocation; never invokes zrok2.
-        command = ["zrok2", "share", "public", "http://127.0.0.1:8001", "--headless"]
+        command = ["zrok2", "share", "public", "http://127.0.0.1:8002", "--headless"]
         self.assertEqual(command[1:3], ["share", "public"])
-        self.assertEqual(command[3], "http://127.0.0.1:8001")
+        self.assertEqual(command[3], "http://127.0.0.1:8002")
         self.assertIn("--headless", command)
         self.assertNotIn(TEST_TOKEN, command)
 

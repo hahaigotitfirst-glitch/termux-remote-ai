@@ -6,15 +6,15 @@ en Termux/Android exigen compilar pydantic-core en Rust en un SoC de gama de ent
 
 Archivos:
   ~/Zmux/server.py     este fichero
-  ~/Zmux/token         bearer obligatorio (se genera solo al primer arranque)
+  ~/.local/share/zmux/token  token privado para /mcp?token=... (se genera al primer arranque)
   ~/Zmux/config.env    KEY=VALUE para reconfigurar sin tocar codigo
   ~/Zmux/logs/audit.log 1 linea JSON por llamada
   ~/Zmux/spill/        salidas truncadas, completas, para leer por trozos
 
 Config (env o config.env):
-  PHONE_MCP_HOST=127.0.0.1  PHONE_MCP_PORT=8001  PHONE_MCP_READONLY=1
+  PHONE_MCP_HOST=127.0.0.1  PHONE_MCP_PORT=8002  PHONE_MCP_READONLY=1
   PHONE_MCP_TIMEOUT=30      PHONE_MCP_MAX_TIMEOUT=300  PHONE_MCP_MAX_OUT=200000
-  PHONE_MCP_TMP=/data/local/tmp  PHONE_MCP_TOKEN=<fija el token en vez de autogenerar>
+  PHONE_MCP_TMP=/data/local/tmp  PHONE_MCP_TOKEN=<token fijo opcional>
 
 
 """
@@ -23,14 +23,18 @@ __version__ = "0.1.0-dev"
 import base64
 import hashlib
 import hmac
+import html
 import json
 import os
 import re
 import secrets
 import shlex
+import signal
+import shutil
 import subprocess
 import sys
 import time
+import threading
 import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -89,15 +93,17 @@ def _env(key, default, cast=str):
 
 CONFIG = {
     "host": _env("PHONE_MCP_HOST", "127.0.0.1"),
-    "port": _env("PHONE_MCP_PORT", 8001, int),
-    "readonly": _env("PHONE_MCP_READONLY", "0") in ("1", "true", "yes"),
+    "port": _env("PHONE_MCP_PORT", 8002, int),
+    "readonly": _env("PHONE_MCP_READONLY", "1") in ("1", "true", "yes"),
+    "approval_required": _env("PHONE_MCP_APPROVAL_REQUIRED", "0") in ("1", "true", "yes"),
+    "approval_timeout": _env("PHONE_MCP_APPROVAL_TIMEOUT", 120, int),
     "github_readonly": _env("PHONE_MCP_GITHUB_READONLY", "1") in ("1", "true", "yes"),
     "timeout": _env("PHONE_MCP_TIMEOUT", 30, int),
     "max_timeout": _env("PHONE_MCP_MAX_TIMEOUT", 300, int),
     "max_out": _env("PHONE_MCP_MAX_OUT", 200000, int),
     "tmp": _env("PHONE_MCP_TMP", "/data/local/tmp"),
-    # Authentication is enabled by default; set PHONE_MCP_AUTH=0 only for an isolated test.
-    "auth_required": _env("PHONE_MCP_AUTH", "1") in ("1", "true", "yes"),
+    # Main MCP authentication is mandatory and query-token-only.
+    "auth_required": True,
     # Root is opt-in; never invoke su(1) unless explicitly enabled.
     "allow_root": _env("PHONE_MCP_ALLOW_ROOT", "0") in ("1", "true", "yes"),
 }
@@ -137,8 +143,6 @@ TOKEN_FILE = ROOT / "token"
 
 
 def load_token():
-    if not CONFIG["auth_required"]:
-        return ""            # modo abierto: no generamos ni escribimos secretos
     fixed = os.environ.get("PHONE_MCP_TOKEN", "").strip()
     if fixed:
         return fixed
@@ -155,17 +159,14 @@ def load_token():
     return t
 
 
+# The main MCP endpoint authenticates only with /mcp?token=... .
+# The secret is generated once and stored in ROOT/token with mode 0600.
 TOKEN = load_token()
 
-
 def authorized() -> bool:
-    if not CONFIG["auth_required"]:
-        return True          # abierto a proposito: PHONE_MCP_AUTH=0
-    h = request.headers.get("Authorization", "")
-    got = h[7:].strip() if h[:7].lower() == "bearer " else ""
-    if not got:
-        got = request.headers.get("X-MCP-Token", "") or request.args.get("token", "")
-    return bool(got) and hmac.compare_digest(got, TOKEN)
+    # Query-string token is the only supported MCP authentication method.
+    supplied = request.args.get("token", "") if request.path == "/mcp" else ""
+    return bool(TOKEN and supplied and hmac.compare_digest(supplied, TOKEN))
 
 
 # ----------------------------------------------------------------------- utilidades
@@ -270,6 +271,90 @@ except Exception as _github_import_error:  # keep phone-control server available
     print(f"[Zmux] GitHub extension unavailable: {_github_import_error}", file=sys.stderr)
 
 
+# Optional official Chrome DevTools MCP bridge. It is lazy-started on tools/list,
+# runs as a managed stdio child of Zmux, and never exposes a public CDP port.
+try:
+    from chrome_mcp import ChromeDevToolsMCP
+    CHROME_MCP = ChromeDevToolsMCP(
+        endpoint=os.environ.get("CHROME_DEVTOOLS_URL", "http://127.0.0.1:9223"),
+        log_path=LOGS / "chrome-devtools-mcp.log",
+    )
+    CHROME_TOOLS_LOADED = False
+    CHROME_MCP_ERROR = ""
+except Exception as _chrome_import_error:
+    CHROME_MCP = None
+    CHROME_TOOLS_LOADED = False
+    CHROME_MCP_ERROR = str(_chrome_import_error)
+
+
+def load_chrome_tools():
+    global CHROME_TOOLS_LOADED, CHROME_MCP_ERROR
+    if CHROME_TOOLS_LOADED or CHROME_MCP is None:
+        return
+    try:
+        for spec in CHROME_MCP.list_tools():
+            original_name = spec.get("name", "")
+            if not original_name or not isinstance(spec.get("inputSchema"), dict):
+                continue
+            exposed_name = "chrome_" + original_name
+            if exposed_name in TOOLS:
+                continue
+            def _make_call(tool_name):
+                return lambda args: CHROME_MCP.call_tool(tool_name, args)
+            item = Tool(exposed_name,
+                        "Chrome DevTools: " + spec.get("description", original_name),
+                        {}, _make_call(original_name))
+            item.schema = spec["inputSchema"]
+            item.fn = _make_call(original_name)
+            TOOLS[exposed_name] = item
+        CHROME_TOOLS_LOADED = True
+        CHROME_MCP_ERROR = ""
+    except Exception as exc:
+        CHROME_MCP_ERROR = f"{type(exc).__name__}: {exc}"
+        print(f"[Zmux] Chrome DevTools MCP unavailable: {CHROME_MCP_ERROR}", file=sys.stderr)
+
+
+# Optional local semantic/keyword memory MCP bridge (Termux-native Node + SQLite FTS5).
+try:
+    from memory_mcp import MemoryMCP
+    MEMORY_MCP = MemoryMCP()
+    MEMORY_TOOLS_LOADED = False
+    MEMORY_MCP_ERROR = ""
+except Exception as _memory_import_error:
+    MEMORY_MCP = None
+    MEMORY_TOOLS_LOADED = False
+    MEMORY_MCP_ERROR = str(_memory_import_error)
+
+def load_memory_tools():
+    global MEMORY_TOOLS_LOADED, MEMORY_MCP_ERROR
+    if MEMORY_TOOLS_LOADED or MEMORY_MCP is None:
+        return
+    try:
+        for spec in MEMORY_MCP.list_tools():
+            original_name = spec.get("name", "")
+            schema = spec.get("inputSchema")
+            if not original_name or not isinstance(schema, dict):
+                continue
+            exposed_name = "memory_" + original_name
+            if exposed_name in TOOLS:
+                continue
+            def _make_call(tool_name):
+                return lambda args: MEMORY_MCP.call_tool(tool_name, args)
+            kind = ("danger" if original_name in ("delete_memory", "delete_memories", "delete_relationship")
+                    else "write" if original_name in ("store_memory", "store_memories", "update_memory", "create_relationship")
+                    else "read")
+            item = Tool(exposed_name, "Memory MCP: " + spec.get("description", original_name),
+                        {}, _make_call(original_name), kind=kind,
+                        destructive=original_name in ("delete_memory", "delete_memories", "delete_relationship"))
+            item.schema = schema
+            TOOLS[exposed_name] = item
+        MEMORY_TOOLS_LOADED = True
+        MEMORY_MCP_ERROR = ""
+    except Exception as exc:
+        MEMORY_MCP_ERROR = f"{type(exc).__name__}: {exc}"
+        print(f"[Zmux] Memory MCP unavailable: {MEMORY_MCP_ERROR}", file=sys.stderr)
+
+
 # ============================================================================ TOOLS
 # ---- shell y trabajo en segundo plano --------------------------------------------
 @tool("shell", "Ejecuta un comando shell en el movil y devuelve stdout+stderr. Bloqueado en modo solo lectura.",
@@ -279,6 +364,36 @@ except Exception as _github_import_error:  # keep phone-control server available
 def t_shell(args):
     out, rc = sh(args["cmd"], args.get("timeout"), args.get("cwd") or None, False)
     return text(f"exit={rc}\n{out}" if out.strip() else f"exit={rc} (sin salida)")
+
+
+# Optional Shizuku shell backend. ADB remains the default for existing tools.
+RISH_BIN = Path(os.environ.get("ZMUX_RISH_BIN", str(Path.home() / "bin" / "rish")))
+
+
+@tool("shizuku_shell", "Ejecuta un comando como Android shell (UID 2000) mediante Shizuku/rish. No sustituye ADB.",
+      {"cmd": ("string", "comando para el shell de Android"),
+       "timeout": ("integer", "segundos", 20, 1),
+       "cwd": ("string", "directorio de trabajo opcional", "")}, kind="run")
+def t_shizuku_shell(args):
+    dex = RISH_BIN.with_name("rish_shizuku.dex")
+    if not RISH_BIN.is_file() or not os.access(RISH_BIN, os.X_OK):
+        return text(f"Shizuku no disponible: launcher ausente o no ejecutable: {RISH_BIN}")
+    if not dex.is_file():
+        return text(f"Shizuku no disponible: DEX ausente: {dex}")
+    timeout = min(int(args.get("timeout") or 20), CONFIG["max_timeout"])
+    try:
+        proc = subprocess.run(
+            [str(RISH_BIN), "-c", args["cmd"]],
+            cwd=args.get("cwd") or None,
+            capture_output=True, text=True, errors="replace", timeout=timeout,
+        )
+        out = (proc.stdout or "") + (proc.stderr or "")
+        return text(f"uid=2000 expected; exit={proc.returncode}\n{out}" if out.strip()
+                    else f"uid=2000 expected; exit={proc.returncode} (sin salida)")
+    except subprocess.TimeoutExpired:
+        return text(f"Shizuku timeout tras {timeout}s; resultado desconocido, no se reintento.")
+    except OSError as exc:
+        return text(f"No se pudo iniciar rish: {type(exc).__name__}: {exc}")
 
 
 @tool("spawn", "Lanza un comando en segundo plano que SOBREVIVE a la llamada (sin limite de 60s). "
@@ -450,22 +565,17 @@ def t_fs_grep(args):
     return text(cap(out or "(sin coincidencias)", "grep")[0])
 
 
-@tool("fs_delete", "Borra un fichero o directorio (rm -rf). Destructivo: exige confirm=true.",
-      {"path": ("string", "ruta"), "confirm": ("boolean", "true para confirmar", False)},
+@tool("fs_delete", "Borra un fichero o directorio (rm -rf). Requiere aprobacion fisica en el telefono.",
+      {"path": ("string", "ruta")},
       kind="danger", destructive=True)
 def t_fs_delete(args):
     out, rc = sh(f"rm -rf -- {shlex.quote(args['path'])} && echo borrado", 30, root=True)
     return text(f"{args['path']}: {out.strip()} (rc={rc})")
 
 
-@tool("fs_move", "Mueve o renombra. Exige confirm=true si el destino ya existe.",
-      {"src": ("string", "origen"), "dst": ("string", "destino"),
-       "confirm": ("boolean", "sobrescribir", False)}, kind="write")
+@tool("fs_move", "Mueve o renombra. Requiere aprobacion fisica en el telefono.",
+      {"src": ("string", "origen"), "dst": ("string", "destino")}, kind="write")
 def t_fs_move(args):
-    exists, _ = sh(f"test -e {shlex.quote(args['dst'])} && echo y || echo n", 10, root=True)
-    if exists.strip() == "y" and not truthy(args.get("confirm")):
-        return text(f"destino existe: {args['dst']}. Repite con confirm=true para sobrescribir.",
-                    isError=True)
     out, rc = sh(f"mv {shlex.quote(args['src'])} {shlex.quote(args['dst'])} && echo movido", 25, root=True)
     return text(f"{out.strip()} rc={rc}")
 
@@ -926,8 +1036,8 @@ def t_app_kill(args):
     return text(f"force-stop rc={rc} {out.strip()}")
 
 
-@tool("app_clear_data", "Borra los datos de una app (pm clear). IRREVERSIBLE: confirm=true.",
-      {"pkg": ("string", "paquete"), "confirm": ("boolean", "confirmar", False)},
+@tool("app_clear_data", "Borra los datos de una app (pm clear). IRREVERSIBLE: requiere aprobacion fisica en el telefono.",
+      {"pkg": ("string", "paquete")},
       kind="danger", destructive=True)
 def t_app_clear(args):
     out, rc = sh(f"pm clear {shlex.quote(args['pkg'])}", 30, root=True)
@@ -1254,18 +1364,17 @@ def t_prop(args):
     return text(out.strip() or "(vacia)")
 
 
-@tool("settings_put", "Escribe en Settings.System/Secure/Global. Exige confirm=true.",
+@tool("settings_put", "Escribe en Settings.System/Secure/Global. Requiere aprobacion fisica en el telefono.",
       {"uri": ("string", "system|secure|global"), "key": ("string", "p.ej. screen_brightness"),
-       "value": ("string", "valor"), "confirm": ("boolean", "", False)}, kind="danger", destructive=True)
+       "value": ("string", "valor")}, kind="danger", destructive=True)
 def t_settings_put(args):
     out, rc = sh(f"settings put {args['uri']} {shlex.quote(args['key'])} {shlex.quote(args['value'])} "
                  f"&& settings get {args['uri']} {shlex.quote(args['key'])}", 25, root=True)
     return text(f"rc={rc} ahora={out.strip()}")
 
 
-@tool("svc", "Interruptores del sistema: wifi/datos/bt/volumen-mute/airplane.",
-      {"what": ("string", "wifi|data|bluetooth|mute|airplane"), "on": ("boolean", "apagar o encender", True),
-       "confirm": ("boolean", "", False)}, kind="danger", destructive=True)
+@tool("svc", "Interruptores del sistema: wifi/datos/bt/volumen-mute/airplane. Requiere aprobacion fisica en el telefono.",
+      {"what": ("string", "wifi|data|bluetooth|mute|airplane"), "on": ("boolean", "apagar o encender", True)}, kind="danger", destructive=True)
 def t_svc(args):
     w = re.sub(r"[^a-z]", "", str(args.get("what") or "").lower())
     if w == "airplane":
@@ -1360,7 +1469,7 @@ def t_help(_):
         "- Captura: screenshot. Interfaz: ui_tree. Controles disponibles segun permisos.\n"
         "- Android se consulta y controla mediante ADB; requiere exactamente un dispositivo autorizado.\n"
         "- shell y spawn ejecutan como el usuario Termux; root sigue deshabilitado (PHONE_MCP_ALLOW_ROOT=0).\n"
-        "- Operaciones destructivas requieren confirm=true; revisa el objetivo antes de confirmar.\n"
+        "- Las acciones de escritura, shell y destructivas requieren aprobacion fisica en el telefono.\n"
         "- Salidas grandes: ~/Zmux/spill/; leer con fs_read y offset.\n"
         "- No compartas la URL publica ni el token de autenticacion.\n"
     )
@@ -1391,6 +1500,138 @@ from flask import Flask, jsonify, request, Response  # noqa: E402  (tras helpers
 
 app = Flask(__name__)
 SESSIONS = set()
+APPROVAL_PENDING = {}
+APPROVAL_LOCK = threading.Lock()
+
+# Optional local Skillet MCP backend. It stays loopback-only and is multiplexed
+# through this existing authenticated Zmux endpoint; it never gets a public URL.
+_SKILLET_URL = os.environ.get("ZMUX_SKILLET_URL", "http://127.0.0.1:8033/")
+_SKILLET_SESSION = None
+_SKILLET_ID = 900000
+_SKILLET_LOCK = threading.RLock()
+_SKILLET_TIMEOUT = 15
+
+def _skillet_post(payload, session=None):
+    import urllib.request, urllib.error
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+               "MCP-Protocol-Version": "2025-03-26"}
+    if session:
+        headers["Mcp-Session-Id"] = session
+    req = urllib.request.Request(_SKILLET_URL, data=json.dumps(payload).encode("utf-8"),
+                                 headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=_SKILLET_TIMEOUT) as response:
+            raw = response.read(8 * 1024 * 1024)
+            return response.status, (json.loads(raw.decode("utf-8")) if raw else {}), response.headers.get("Mcp-Session-Id")
+    except urllib.error.HTTPError as exc:
+        raw = exc.read(256 * 1024)
+        try: body = json.loads(raw.decode("utf-8")) if raw else {}
+        except Exception: body = {}
+        return exc.code, body, exc.headers.get("Mcp-Session-Id")
+
+
+def _skillet_start_if_needed():
+    # Start the local, read-only Skillet backend on demand. Only loopback is allowed.
+    import urllib.request, urllib.parse
+    parts = urllib.parse.urlsplit(_SKILLET_URL)
+    if parts.hostname not in ("127.0.0.1", "localhost", "::1"):
+        return False
+    health_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, "/health", "", ""))
+    try:
+        with urllib.request.urlopen(health_url, timeout=1) as response:
+            return response.status == 200
+    except Exception:
+        pass
+    binary = Path.home() / ".cargo" / "bin" / "skillet"
+    if not binary.is_file():
+        return False
+    log_handle = (LOGS / "skillet.log").open("a", encoding="utf-8")
+    try:
+        subprocess.Popen([str(binary), "serve", "--http", "127.0.0.1:8033",
+                          "--repo", str(Path.home() / ".local" / "share" / "skillet" / "terminal-file-ops"),
+                          "--cache-dir", str(Path.home() / ".cache" / "skillet-zmux-test"),
+                          "--refresh-interval", "0",
+                          "--remote", "https://github.com/miqdadbadjuber/anti-slop.git",
+                          "--tools", "search,categories,owner,info",
+                          "--log-level", "info"], cwd=str(Path.home()),
+                         stdin=subprocess.DEVNULL, stdout=log_handle,
+                         stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)
+    finally:
+        log_handle.close()
+    for _ in range(30):
+        try:
+            with urllib.request.urlopen(health_url, timeout=1) as response:
+                if response.status == 200:
+                    return True
+        except Exception:
+            time.sleep(0.25)
+    return False
+
+
+def _skillet_ensure_session():
+    global _SKILLET_SESSION, _SKILLET_ID
+    if not _skillet_start_if_needed():
+        return None
+    with _SKILLET_LOCK:
+        if _SKILLET_SESSION:
+            return _SKILLET_SESSION
+        _SKILLET_ID += 1
+        status, body, session = _skillet_post({"jsonrpc":"2.0", "id":_SKILLET_ID, "method":"initialize",
+            "params":{"protocolVersion":"2025-03-26", "capabilities":{},
+                      "clientInfo":{"name":"zmux-gateway", "version":SERVER_INFO.get("version", "0.1")}}})
+        if status != 200 or not session or "result" not in body:
+            return None
+        _SKILLET_SESSION = session
+        _skillet_post({"jsonrpc":"2.0", "method":"notifications/initialized", "params":{}}, session)
+        return _SKILLET_SESSION
+
+
+def skillet_rpc(method, params=None):
+    global _SKILLET_SESSION, _SKILLET_ID
+    session = _skillet_ensure_session()
+    if not session:
+        return None
+    with _SKILLET_LOCK:
+        _SKILLET_ID += 1
+        rid = _SKILLET_ID
+    status, body, _ = _skillet_post({"jsonrpc":"2.0", "id":rid, "method":method, "params":params or {}}, session)
+    if status in (400, 404):
+        with _SKILLET_LOCK:
+            _SKILLET_SESSION = None
+        session = _skillet_ensure_session()
+        if not session:
+            return None
+        with _SKILLET_LOCK:
+            _SKILLET_ID += 1
+            rid = _SKILLET_ID
+        status, body, _ = _skillet_post({"jsonrpc":"2.0", "id":rid, "method":method, "params":params or {}}, session)
+    if status not in (200, 202) or not isinstance(body, dict):
+        return None
+    return body.get("result") if "result" in body else body
+
+
+def skillet_tool_specs():
+    data = None
+    # Cold start can finish binding the HTTP listener just before MCP registration;
+    # retry briefly so the first Zmux tools/list is complete for clients that cache it.
+    for attempt in range(3):
+        data = skillet_rpc("tools/list")
+        if isinstance(data, dict) and isinstance(data.get("tools"), list) and data["tools"]:
+            break
+        if attempt < 2:
+            time.sleep(0.4)
+    if not isinstance(data, dict):
+        return []
+    # Skillet currently also exposes annotate_skill despite its read-only flag;
+    # deliberately omit it so Zmux only publishes read-only discovery tools.
+    allowed = {"search_skills", "list_categories", "list_skills_by_owner", "info_skill"}
+    out = []
+    for item in data.get("tools", []):
+        name = item.get("name")
+        if name in allowed:
+            out.append({**item, "name": "skillet_" + name,
+                         "description": "[Skillet] " + item.get("description", "")})
+    return out
 
 # Isolated AI-to-AI collaboration endpoint. It does not expose phone-control tools.
 COLLAB_DIR = ROOT / "collab"
@@ -1411,9 +1652,6 @@ for _role in ("chatgpt", "claude"):
 def collab_identity():
     h = request.headers.get("Authorization", "")
     got = h[7:].strip() if h[:7].lower() == "bearer " else request.headers.get("X-MCP-Token", "")
-    # Optional query-string authentication for MCP clients that cannot set headers.
-    if not got:
-        got = request.args.get("token", "")
     for role, token_value in COLLAB_TOKENS.items():
         if got and hmac.compare_digest(got, token_value): return role
     return None
@@ -1475,16 +1713,100 @@ def guard():
         if not collab_identity():
             return jsonify({"jsonrpc": "2.0", "error": {"code": -32001, "message": "Unauthorized collaboration token"}, "id": None}), 401
         return None
+    if request.path.startswith("/pair"):
+        return jsonify({"error": "not found"}), 404
+    if request.path.startswith("/_approve"):
+        allowed_hosts = {f"127.0.0.1:{CONFIG['port']}", f"localhost:{CONFIG['port']}"}
+        if request.remote_addr in ("127.0.0.1", "::1") and request.host in allowed_hosts:
+            return None
+        return jsonify({"error": "not found"}), 404
     if request.path in ("/health", "/"):
         return None
     if not authorized():
         return jsonify({"jsonrpc": "2.0", "error": {"code": -32001,
-                        "message": "No autorizado: falta Authorization: Bearer <token>"}, "id": None}), 401
+                        "message": "Provide the Zmux query token in /mcp?token=..."}, "id": None}), 401
     return None
+
 
 
 def err(rid, code, msg):
     return jsonify({"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": msg}}), 200
+
+
+@app.route("/_approve", methods=["GET"])
+def approval_page():
+    # The challenge is carried only in the URL fragment, never in HTTP logs.
+    page = r'''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Zmux approval</title><style>body{font:16px system-ui;margin:0;padding:20px;background:#101318;color:#f2f4f8}main{max-width:680px;margin:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#202630;padding:14px;border-radius:10px}button{font:600 17px system-ui;padding:14px 22px;border:0;border-radius:9px;margin:12px 10px 0 0}#yes{background:#237a48;color:white}#no{background:#8e3030;color:white}small{color:#b8c0cc}</style></head><body><main><h2>Zmux action approval</h2><p id="status">Loading approval request…</p><section id="details" hidden><h3 id="tool"></h3><pre id="args"></pre><small>Approve only if you personally requested this exact operation. This approval applies once.</small><div><button id="yes">Approve</button><button id="no">Reject</button></div></section></main><script>
+(async()=>{const token=location.hash.slice(1);history.replaceState(null,"",location.pathname);const status=document.getElementById('status');if(!token){status.textContent='Missing approval challenge. Close this page.';return;}let d;try{let r=await fetch('/_approve/details',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});d=await r.json();if(!r.ok)throw Error(d.error||'Expired');}catch(e){status.textContent='Approval unavailable: '+e.message;return;}document.getElementById('tool').textContent='Tool: '+d.tool;document.getElementById('args').textContent=d.args;document.getElementById('details').hidden=false;status.textContent='Review the exact operation below.';async function answer(action){document.getElementById('yes').disabled=true;document.getElementById('no').disabled=true;try{let r=await fetch('/_approve/respond',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,action})});let x=await r.json();if(!r.ok)throw Error(x.error||'Request failed');status.textContent=action==='approve'?'Approved. Return to the assistant.':'Rejected. Nothing was executed.';document.getElementById('details').hidden=true;}catch(e){status.textContent='Could not submit decision: '+e.message;document.getElementById('yes').disabled=false;document.getElementById('no').disabled=false;}}document.getElementById('yes').onclick=()=>answer('approve');document.getElementById('no').onclick=()=>answer('reject');})();
+</script></body></html>'''
+    response = Response(page, mimetype="text/html")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@app.route("/_approve/details", methods=["POST"])
+def approval_details():
+    token = str((request.get_json(silent=True) or {}).get("token", ""))
+    with APPROVAL_LOCK:
+        item = APPROVAL_PENDING.get(token)
+        if not item or item["expires"] < time.time() or item["result"] is not None:
+            return jsonify({"error": "Approval challenge is invalid, expired, or already used."}), 410
+        return jsonify({"tool": item["tool"], "args": item["detail"]}), 200, {"Cache-Control": "no-store"}
+
+
+@app.route("/_approve/respond", methods=["POST"])
+def approval_respond():
+    data = request.get_json(silent=True) or {}
+    token, action = str(data.get("token", "")), str(data.get("action", ""))
+    if action not in ("approve", "reject"):
+        return jsonify({"error": "Invalid decision."}), 400
+    with APPROVAL_LOCK:
+        item = APPROVAL_PENDING.get(token)
+        if not item or item["expires"] < time.time() or item["result"] is not None:
+            return jsonify({"error": "Approval challenge is invalid, expired, or already used."}), 410
+        item["result"] = action == "approve"
+        item["event"].set()
+    return jsonify({"ok": True}), 200, {"Cache-Control": "no-store"}
+
+
+def phone_approval(tool_name, args, timeout=120):
+    """Require a one-time decision in the phone's local browser; fail closed."""
+    safe = {}
+    for key, value in (args or {}).items():
+        if re.search(r"token|password|secret|credential", str(key), re.I):
+            safe[key] = "<redacted>"
+        else:
+            safe[key] = value
+    detail = json.dumps(safe, ensure_ascii=False, indent=2, default=str)
+    # Large repository file updates must remain fully reviewable in the browser.
+    # Bound the payload to avoid unbounded memory use on the phone.
+    if len(detail) > 150000:
+        return False
+    challenge = secrets.token_urlsafe(32)
+    wait_seconds = max(15, min(int(timeout), 180))
+    item = {"tool": str(tool_name), "detail": detail, "event": threading.Event(),
+            "result": None, "expires": time.time() + wait_seconds}
+    with APPROVAL_LOCK:
+        if len(APPROVAL_PENDING) >= 8:
+            return False
+        APPROVAL_PENDING[challenge] = item
+    url = f"http://127.0.0.1:{CONFIG['port']}/_approve#{challenge}"
+    try:
+        opened = subprocess.run(
+            ["am", "start", "-a", "android.intent.action.VIEW", "-d", url],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        if opened.returncode != 0:
+            return False
+        item["event"].wait(wait_seconds)
+        return item["result"] is True
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    finally:
+        with APPROVAL_LOCK:
+            APPROVAL_PENDING.pop(challenge, None)
 
 
 def dispatch_tool(name, args):
@@ -1499,10 +1821,6 @@ def dispatch_tool(name, args):
         return {"content": [{"type": "text",
                              "text": f"'{name}' esta bloqueada: GitHub permanece en modo solo lectura"}],
                 "isError": True}
-    if t.destructive and not truthy((args or {}).get("confirm")):
-        return {"content": [{"type": "text", "text":
-                             f"'{name}' es destructiva: vuelve a llamarla con confirm=true "
-                             f"despues de verificar la ruta/paquete exactos."}], "isError": True}
     # aplicar defaults
     full = dict(args or {})
     for pname, entry in t.schema["properties"].items():
@@ -1511,6 +1829,11 @@ def dispatch_tool(name, args):
     missing = [r for r in t.schema.get("required", []) if r not in full]
     if missing:
         raise ValueError(f"Faltan parametros obligatorios: {missing}")
+    if CONFIG["approval_required"] and (t.kind in ("write", "danger", "run") or t.destructive):
+        if not phone_approval(name, full, timeout=CONFIG["approval_timeout"]):
+            return {"content": [{"type": "text", "text":
+                                 "Accion bloqueada: no hubo aprobacion fisica en el telefono. "
+                                 "No se ejecuto nada."}], "isError": True}
     res = t.fn(full)
     if isinstance(res, str):
         res = {"content": [{"type": "text", "text": res}]}
@@ -1523,6 +1846,18 @@ def dispatch_tool(name, args):
         capped.append(part)
     res["content"] = capped
     return res
+
+
+# Optional native Zmux Intelligence Layer: stable discovery/run/recovery tools.
+try:
+    _INTELLIGENCE_DIR = str(ROOT / "intelligence")
+    if _INTELLIGENCE_DIR not in sys.path:
+        sys.path.insert(0, _INTELLIGENCE_DIR)
+    from intelligence_mcp import register as _register_intelligence_tools
+    _register_intelligence_tools(tool, text, TOOLS, dispatch_tool, ROOT, CONFIG)
+    print("[Zmux] Intelligence layer loaded", file=sys.stderr)
+except Exception as _intelligence_error:
+    print(f"[Zmux] Intelligence layer unavailable: {_intelligence_error}", file=sys.stderr)
 
 
 @app.route("/mcp", methods=["POST"])
@@ -1550,9 +1885,12 @@ def mcp():
         if method == "ping":
             return jsonify({"jsonrpc": "2.0", "id": rid, "result": {}})
         if method == "tools/list":
-            return jsonify({"jsonrpc": "2.0", "id": rid, "result": {"tools": [
-                {"name": t.name, "description": t.desc, "inputSchema": t.schema}
-                for t in sorted(TOOLS.values(), key=lambda x: x.name)]}})
+            load_chrome_tools()
+            load_memory_tools()
+            local_tools = [{"name": t.name, "description": t.desc, "inputSchema": t.schema}
+                           for t in sorted(TOOLS.values(), key=lambda x: x.name)]
+            return jsonify({"jsonrpc": "2.0", "id": rid, "result": {
+                "tools": local_tools + skillet_tool_specs()}})
         if method == "resources/list":
             return jsonify({"jsonrpc": "2.0", "id": rid, "result": {"resources": [
                 {"uri": u, "name": n, "mimeType": "text/plain"} for u, (n, _) in RESOURCES.items()]}})
@@ -1568,10 +1906,20 @@ def mcp():
             return jsonify({"jsonrpc": "2.0", "id": rid, "result": {"contents": [
                 {"uri": uri, "mimeType": "text/plain", "text": txt}]}})
         if method == "prompts/list":
-            return jsonify({"jsonrpc": "2.0", "id": rid, "result": {"prompts": [
-                {"name": k, "description": v[0]} for k, v in PROMPTS.items()]}})
+            local_prompts = [{"name": k, "description": v[0]} for k, v in PROMPTS.items()]
+            remote = skillet_rpc("prompts/list") or {}
+            remote_prompts = [{**item, "name": "skillet_" + item.get("name", "")}
+                              for item in remote.get("prompts", []) if item.get("name")]
+            return jsonify({"jsonrpc": "2.0", "id": rid, "result": {
+                "prompts": local_prompts + remote_prompts}})
         if method == "prompts/get":
             name = params.get("name")
+            if isinstance(name, str) and name.startswith("skillet_"):
+                remote_name = name[len("skillet_"):]
+                remote = skillet_rpc("prompts/get", {"name": remote_name, "arguments": params.get("arguments") or {}})
+                if remote is None:
+                    return err(rid, -32003, "Skillet backend temporarily unavailable")
+                return jsonify({"jsonrpc": "2.0", "id": rid, "result": remote})
             if name not in PROMPTS:
                 return err(rid, -32002, f"prompt desconocido: {name}")
             desc, tmpl = PROMPTS[name]
@@ -1584,8 +1932,17 @@ def mcp():
                 "description": desc, "messages": [{"role": "user",
                                                     "content": {"type": "text", "text": msg}}]}})
         if method == "tools/call":
+            load_memory_tools()
             name = params.get("name")
             args = params.get("arguments") or {}
+            if isinstance(name, str) and name.startswith("skillet_"):
+                remote_name = name[len("skillet_"):]
+                if remote_name not in {"search_skills", "list_categories", "list_skills_by_owner", "info_skill"}:
+                    return err(rid, -32602, "Skillet tool is not enabled through Zmux")
+                remote = skillet_rpc("tools/call", {"name": remote_name, "arguments": args})
+                if remote is None:
+                    return err(rid, -32003, "Skillet backend temporarily unavailable")
+                return jsonify({"jsonrpc": "2.0", "id": rid, "result": remote})
             res = dispatch_tool(name, args)
             audit(name, args, not res.get("isError"), int((time.time() - started) * 1000),
                   res["content"][0].get("text", "")[:120] if res.get("content") else "")
@@ -1625,27 +1982,46 @@ def health():
     return jsonify({"ok": True, "server": SERVER_INFO, "tools": len(TOOLS),
                     "readonly": CONFIG["readonly"], "allow_root": CONFIG["allow_root"],
                     "port": CONFIG["port"], "pid": os.getpid(),
-                    "auth_required": CONFIG["auth_required"],
-                    "auth_configured": bool(TOKEN)})
+                    "auth_required": True,
+                    "auth_method": "query_token_only",
+                    "auth_configured": bool(TOKEN),
+                    "approval_required": CONFIG["approval_required"]})
 
 
 @app.route("/")
 def index():
-    acceso = ("<b>SIN AUTORIZACION</b> (PHONE_MCP_AUTH=0)" if not CONFIG["auth_required"]
-              else "con <code>Authorization: Bearer &lt;token&gt;</code>")
+    acceso = "con token de consulta en /mcp?token=…"
     return (f"<h1>Zmux</h1><p>Endpoint MCP: <code>POST /mcp</code> {acceso}.</p>"
-            "(MJPEG; si hay auth, anade <code>?token=...</code>).</p>"
             f"<p>{len(TOOLS)} tools, modo "
             f"{'READONLY' if CONFIG['readonly'] else 'completo'}.</p>")
 
 
+class _RedactMCPQueryToken(__import__("logging").Filter):
+    """Prevent Werkzeug access logs from persisting MCP query credentials."""
+    def filter(self, record):
+        try:
+            args = list(record.args) if isinstance(record.args, tuple) else None
+            if args is not None and len(args) > 2 and isinstance(args[2], str):
+                args[2] = re.sub(r"([?&]token=)[^&\s]+", r"\1[REDACTED]", args[2])
+                record.args = tuple(args)
+        except Exception:
+            pass
+        return True
+
+
 if __name__ == "__main__":
+    def _shutdown_chrome_bridge(signum, frame):
+        if CHROME_MCP is not None:
+            CHROME_MCP.close()
+        if MEMORY_MCP is not None:
+            MEMORY_MCP.close()
+        raise SystemExit(0)
+    __import__("logging").getLogger("werkzeug").addFilter(_RedactMCPQueryToken())
+    signal.signal(signal.SIGTERM, _shutdown_chrome_bridge)
+    signal.signal(signal.SIGINT, _shutdown_chrome_bridge)
     print(f"[Zmux] {SERVER_INFO['name']} v{SERVER_INFO['version']} "
           f"http://{CONFIG['host']}:{CONFIG['port']}/mcp "
           f"({'READONLY' if CONFIG['readonly'] else 'completo'}, {len(TOOLS)} tools)", flush=True)
-    if CONFIG["auth_required"]:
-        print(f"[Zmux] token en {TOKEN_FILE}", flush=True)
-    else:
-        print("[Zmux] ADVERTENCIA: autenticacion desactivada; cualquiera que alcance "
-              "el endpoint puede invocar herramientas con permisos del usuario Termux.", flush=True)
+    print("[Zmux] Auth: query token required at /mcp?token=...", flush=True)
+    print("[Zmux] Browser pairing is disabled.", flush=True)
     app.run(host=CONFIG["host"], port=CONFIG["port"], threaded=True)

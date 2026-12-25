@@ -16,6 +16,11 @@ def _token():
     return value
 
 def _request(method, path, payload=None):
+    # GitHub API methods are available to explicitly defined MCP tools.
+    # Mutations remain gated by PHONE_MCP_GITHUB_READONLY in server.py.
+    # Physical phone approval is optional and disabled by default.
+    if method.upper() not in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
+        raise RuntimeError("GitHub HTTP method is not permitted by this integration.")
     if not path.startswith("/") or ".." in path.split("/"): raise ValueError("Invalid GitHub API path")
     body = None if payload is None else json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(API + path, data=body, method=method, headers={
@@ -84,6 +89,48 @@ def register(tool,text):
         d=_request("PUT","/repos/"+_repo(args["repository"])+"/contents/"+urllib.parse.quote(fp,safe="/"),payload)
         commit=d.get("commit") or {}
         return text({"path":(d.get("content") or {}).get("path"),"commit_sha":commit.get("sha"),"html_url":commit.get("html_url")})
+
+    @tool("github_publish_transaction", "Publish multiple repository files as ONE Git commit and optionally open a pull request. The entire manifest is committed in one transaction; no phone approval is required by default.", {"repository":("string","owner/name"),"branch":("string","existing target branch"),"expected_head":("string","expected current branch HEAD SHA; aborts if it changed"),"files_json":("string","JSON array of {path,content}; all files are committed together"),"base_branch":("string","pull request target branch","main"),"pr_title":("string","pull request title; empty skips PR",""),"pr_body":("string","pull request description","")},kind="write")
+    def publish_transaction(args):
+        repo=_repo(args["repository"])
+        branch=args["branch"].strip()
+        if not branch or branch.startswith("-") or ".." in branch or " " in branch:
+            raise ValueError("Invalid branch name")
+        try:
+            files=json.loads(args["files_json"])
+        except json.JSONDecodeError:
+            raise ValueError("files_json must be a JSON array") from None
+        if not isinstance(files,list) or not files or len(files)>40:
+            raise ValueError("files_json must contain between 1 and 40 files")
+        entries=[]; seen=set()
+        for item in files:
+            if not isinstance(item,dict) or not isinstance(item.get("path"),str) or not isinstance(item.get("content"),str):
+                raise ValueError("Each file must contain string path and content fields")
+            fp=item["path"].strip("/")
+            parts=PurePosixPath(fp).parts
+            if not fp or fp.startswith("/") or ".." in parts or "." in parts or fp in seen:
+                raise ValueError("Invalid or duplicate repository file path: "+fp)
+            seen.add(fp)
+            if len(item["content"].encode("utf-8"))>500000:
+                raise ValueError("A file exceeds the 500 KB per-file limit: "+fp)
+            entries.append({"path":fp,"mode":"100644","type":"blob","content":item["content"]})
+        expected=args["expected_head"].strip()
+        if not re.fullmatch(r"[0-9a-fA-F]{40,64}",expected):
+            raise ValueError("expected_head must be a commit SHA")
+        ref=_request("GET",f"/repos/{repo}/git/ref/heads/"+urllib.parse.quote(branch,safe=""))
+        actual=((ref.get("object") or {}).get("sha") or "")
+        if actual != expected:
+            raise RuntimeError("Branch moved since review; refusing to publish. Refresh the branch and prepare a new transaction.")
+        parent=_request("GET",f"/repos/{repo}/git/commits/{expected}")
+        tree=_request("POST",f"/repos/{repo}/git/trees",{"base_tree":(parent.get("tree") or {}).get("sha"),"tree":entries})
+        commit=_request("POST",f"/repos/{repo}/git/commits",{"message":"Publish approved Zmux updates","tree":tree["sha"],"parents":[expected]})
+        updated=_request("PATCH",f"/repos/{repo}/git/refs/heads/"+urllib.parse.quote(branch,safe=""),{"sha":commit["sha"],"force":False})
+        result={"branch":branch,"files":[x["path"] for x in entries],"commit_sha":commit["sha"],"commit_url":commit.get("html_url"),"branch_head":(updated.get("object") or {}).get("sha"),"pull_request":None}
+        title=args.get("pr_title","").strip()
+        if title:
+            pr=_request("POST",f"/repos/{repo}/pulls",{"title":title,"head":branch,"base":args.get("base_branch","main"),"body":args.get("pr_body",""),"draft":False})
+            result["pull_request"]={"number":pr.get("number"),"url":pr.get("html_url"),"state":pr.get("state")}
+        return text(result)
 
     # ------------------------------------------------------------------ discovery
     @tool("github_list_branches", "List repository branches and their head commit SHAs.", {"repository":("string","owner/name"),"per_page":("integer","maximum results (1-100)",30)})

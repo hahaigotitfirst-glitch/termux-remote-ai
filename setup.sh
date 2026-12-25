@@ -12,23 +12,39 @@ RUNTIME="${ZMUX_HOME:-$HOME/.local/share/zmux}"
 BIN_DIR="$HOME"
 SERVER="$RUNTIME/server.py"
 GITHUB_MODULE="$RUNTIME/github_mcp.py"
+CHROME_MODULE="$RUNTIME/chrome_mcp.py"
+MEMORY_MODULE="$RUNTIME/memory_mcp.py"
+INTELLIGENCE_MODULE="$RUNTIME/intelligence/intelligence_mcp.py"
 CONFIG="$RUNTIME/config.env"
 LOG="$RUNTIME/server.log"
 PIDFILE="$RUNTIME/server.pid"
 STARTER="$BIN_DIR/zmux-start.sh"
 STOPPER="$BIN_DIR/zmux-stop.sh"
-PORT="${ZMUX_PORT:-8001}"
-READONLY=0
+PORT="${ZMUX_PORT:-8002}"
+READONLY=1
+GITHUB_READONLY=1
 START=1
 
 say() { printf '\n==> %s\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
+show_banner() {
+  cat <<'ZMUX_BANNER'
+ ______  __ _   ___  __
+|_  /  \/  | | | \ \/ /
+ / /| |\/| | |_| |>  <
+/___|_|  |_|\___//_/\_\
+ZMUX_BANNER
+  printf '%s\n\n' '  Android Control Server | Termux + MCP'
+}
+
 while (($#)); do
   case "$1" in
     --enable-control) READONLY=0 ;;
     --readonly) READONLY=1 ;;
+    --enable-github-writes) GITHUB_READONLY=0 ;;
+    --github-readonly) GITHUB_READONLY=1 ;;
     --no-start) START=0 ;;
     --port)
       shift
@@ -42,13 +58,15 @@ Zmux Termux installer
   bash setup.sh [options]
 
 Options:
-  --readonly        Disable shell/run and write tools (safe inspection-only mode).
-  --enable-control  Legacy alias; enable Termux shell/run and write tools.
+  --readonly        Keep shell/run and write tools disabled (the default).
+  --enable-control  Explicitly enable Termux shell/run and write tools.
+  --enable-github-writes  Enable GitHub mutation tools (phone approval is disabled by default).
+  --github-readonly Keep GitHub mutation tools disabled (the default).
   --no-start        Install/update files without starting the server.
-  --port PORT       Local HTTP port (default: 8001).
+  --port PORT       Local HTTP port (default: 8002).
   -h, --help        Show this help.
 
-Defaults: Termux read/write and shell ON, GitHub writes OFF, bearer authentication ON,
+Defaults: read-only ON, phone approval OFF, GitHub writes OFF, query-token authentication ON,
 root execution OFF, and listener bound to 127.0.0.1. No public tunnel is created.
 Installs under ~/.local/share/zmux and does not modify ~/phone-mcp.
 HELP
@@ -58,6 +76,8 @@ HELP
   esac
   shift
 done
+
+show_banner
 
 case "${PREFIX:-}" in
   */com.termux/files/usr) ;;
@@ -96,7 +116,7 @@ if not token and token_path.is_file():
         raise SystemExit("GitHub token file permissions are too open; run chmod 600 ~/.config/zmux/github.token")
     token = token_path.read_text().strip()
 
-for filename in ("server.py", "github_mcp.py"):
+for filename in ("server.py", "github_mcp.py", "chrome_mcp.py", "memory_mcp.py", "intelligence/intelligence_mcp.py"):
     if token:
         url = f"https://api.github.com/repos/{repo}/contents/{filename}?ref={branch}"
         headers = {"Accept": "application/vnd.github.raw", "X-GitHub-Api-Version": "2022-11-28", "Authorization": f"Bearer {token}"}
@@ -111,7 +131,9 @@ for filename in ("server.py", "github_mcp.py"):
             raise SystemExit(f"{filename} exceeds the 2 MiB installer limit")
         if not data:
             raise SystemExit(f"{filename} downloaded empty")
-        (stage / filename).write_bytes(data)
+        target = stage / filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
         print(f"Downloaded {filename} ({len(data)} bytes)")
     except HTTPError as exc:
         if exc.code == 404 and not token:
@@ -120,7 +142,7 @@ for filename in ("server.py", "github_mcp.py"):
     except (URLError, TimeoutError) as exc:
         raise SystemExit(f"{filename}: network error ({type(exc).__name__})")
 PYDOWNLOAD
-python3 -m py_compile "$STAGE/server.py" "$STAGE/github_mcp.py" || die "Downloaded Python files failed compilation"
+python3 -m py_compile "$STAGE/server.py" "$STAGE/github_mcp.py" "$STAGE/chrome_mcp.py" "$STAGE/memory_mcp.py" "$STAGE/intelligence/intelligence_mcp.py" || die "Downloaded Python files failed compilation"
 
 # Termux-MCP patch integration gate. The repository server.py is the patched
 # implementation; do not silently install an upstream/unpatched server if a
@@ -172,12 +194,13 @@ expected_tools = {
     "ui_tap", "ui_tap_text", "ui_tree", "ui_type", "vibrate",
 }
 missing = sorted(expected_tools - set(tools))
-extra = sorted(set(tools) - expected_tools)
+optional_tools = {"shizuku_shell"}
+extra = sorted(set(tools) - expected_tools - optional_tools)
 wrong = []
 if extra:
     wrong.append("unexpected tool names: " + ", ".join(extra))
 required_kinds = {
-    "shell": "run", "termux_exec": "run", "spawn": "run",
+    "shell": "run", "termux_exec": "run", "spawn": "run", "shizuku_shell": "run",
     "termux_background": "run", "job_list": "read", "job_out": "read",
     "job_kill": "write", "fs_read": "read", "fs_write": "write",
     "fs_delete": "danger", "screenshot": "read", "ui_tree": "read",
@@ -189,7 +212,7 @@ wrong.extend([f"{name}: expected {kind}, got {tools.get(name)}"
               for name, kind in required_kinds.items()
               if name in tools and tools[name] != kind])
 required_functions = {
-    "adb_run", "dispatch_tool", "t_shell", "t_spawn", "t_termux_exec",
+    "adb_run", "dispatch_tool", "phone_approval", "t_shell", "t_spawn", "t_termux_exec",
     "t_termux_background", "t_fs_write", "t_fs_delete", "t_screenshot",
     "t_ui_tree", "t_ui_tap", "t_ui_tap_text", "t_ui_swipe", "t_ui_scroll",
     "t_ui_type", "t_ui_key", "t_power", "t_selftest", "collab_identity",
@@ -208,16 +231,31 @@ required_markers = {
     "ADB app/device controls": ['"am", "start"', '"dumpsys", "package"', '"getprop", "ro.product.model"'],
     "read-only system diagnostics": ['@tool("logcat"', '@tool("prop"', '"logcat", "-d"'],
     "screen-only power control": ['keycodes = {"screen_on": "224", "screen_off": "223"}', '"Accion bloqueada. Solo screen_on y screen_off."'],
-    "destructive confirmation guard": ["t.destructive", 'get("confirm")', "confirm=true"],
+    "phone-side browser approval gate": ["phone_approval", "android.intent.action.VIEW", "APPROVAL_PENDING", "approval_required", "/_approve/respond"],
     "isolated authenticated AI collaboration": ["collab_identity", '"/collab/mcp"', 'for _role in ("chatgpt", "claude")', 'f"{_role}.token"'],
     "bounded UI repeat controls": ['min(int(args.get("repeat") or 1), 10)', 'min(int(args.get("times") or 1), 30)'],
     "safe root default": ['_env("PHONE_MCP_ALLOW_ROOT", "0")'],
+    "safe read-only default": ['_env("PHONE_MCP_READONLY", "1")'],
+    "disabled legacy pairing URL": ['if request.path.startswith("/pair"):', 'return jsonify({"error": "not found"}), 404'],
+    "mandatory query-token-only MCP authentication": ['"auth_required": True','request.args.get("token", "") if request.path == "/mcp" else ""', "hmac.compare_digest(supplied, TOKEN)", '"auth_method": "query_token_only"', "Provide the Zmux query token"],
 }
 for label, markers in required_markers.items():
     if not all(marker in source for marker in markers):
         wrong.append("missing behavior fingerprint: " + label)
+if 'get("confirm")' in source or "confirm=true" in source:
+    wrong.append("AI-controlled confirmation remains")
+if any(marker in source for marker in ("generate_pair_code", "zmux_session", '@app.route("/pair"', '@app.route("/pair/exchange"')):
+    wrong.append("obsolete one-time-code/session-cookie pairing remains")
+if 'request.headers.get("Authorization"' in source[source.find("def authorized()") : source.find("# ----------------------------------------------------------------------- utilidades")]:
+    wrong.append("main MCP authentication must not accept Authorization headers")
+if "MEMORY_MCP" not in source or "load_memory_tools" not in source:
+    wrong.append("optional Memory MCP integration is missing")
+if "_register_intelligence_tools" not in source:
+    wrong.append("native Intelligence Layer registration is missing")
 if "_register_github_tools" not in source or "github_mcp" not in source:
     missing_functions.append("server GitHub extension registration")
+if 'method.upper() not in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")' not in github_source:
+    wrong.append("GitHub extension must allow GET/HEAD/POST/PUT/PATCH/DELETE methods")
 github_functions = {n.name for n in ast.walk(github_tree) if isinstance(n, ast.FunctionDef)}
 if "register" not in github_functions:
     missing_functions.append("github_mcp.register")
@@ -226,8 +264,8 @@ if missing or wrong or missing_functions:
     print("Incorrect patch classifications / behavior:", "; ".join(wrong) or "none")
     print("Missing patch functions:", ", ".join(missing_functions) or "none")
     raise SystemExit(1)
-print(f"Verified exact {len(expected_tools)}-tool Termux-MCP inventory and {len(required_functions)} required implementation functions.")
-print("Verified ADB device selection, binary screenshots, UI hierarchy/retries, app/device controls, read-only diagnostics, bounded UI actions, destructive confirmations, collaboration authentication, root-disabled defaults, read-only enforcement, and GitHub extension registration.")
+print(f"Verified exact {len(expected_tools)}-tool Termux-MCP inventory plus optional Shizuku shell, and {len(required_functions)} required implementation functions.")
+print("Verified ADB device selection, binary screenshots, UI hierarchy/retries, app/device controls, read-only diagnostics, bounded UI actions, phone-side approval, collaboration authentication, root-disabled defaults, read-only enforcement, and GitHub extension registration.")
 PYPATCH
 
 if [[ -f "$SERVER" ]]; then
@@ -236,23 +274,38 @@ fi
 if [[ -f "$GITHUB_MODULE" ]]; then
   cp -p "$GITHUB_MODULE" "$GITHUB_MODULE.backup.$(date +%Y%m%d-%H%M%S)"
 fi
+if [[ -f "$CHROME_MODULE" ]]; then
+  cp -p "$CHROME_MODULE" "$CHROME_MODULE.backup.$(date +%Y%m%d-%H%M%S)"
+fi
+if [[ -f "$MEMORY_MODULE" ]]; then
+  cp -p "$MEMORY_MODULE" "$MEMORY_MODULE.backup.$(date +%Y%m%d-%H%M%S)"
+fi
+mkdir -p "$(dirname "$INTELLIGENCE_MODULE")"
+if [[ -f "$INTELLIGENCE_MODULE" ]]; then
+  cp -p "$INTELLIGENCE_MODULE" "$INTELLIGENCE_MODULE.backup.$(date +%Y%m%d-%H%M%S)"
+fi
 install -m 600 "$STAGE/server.py" "$SERVER"
 install -m 600 "$STAGE/github_mcp.py" "$GITHUB_MODULE"
+install -m 600 "$STAGE/chrome_mcp.py" "$CHROME_MODULE"
+install -m 600 "$STAGE/memory_mcp.py" "$MEMORY_MODULE"
+install -m 600 "$STAGE/intelligence/intelligence_mcp.py" "$INTELLIGENCE_MODULE"
 
 say "Writing secure configuration"
-python3 - "$CONFIG" "$PORT" "$READONLY" <<'PY'
+python3 - "$CONFIG" "$PORT" "$READONLY" "$GITHUB_READONLY" <<'PY'
 from pathlib import Path
 import sys
 
 path = Path(sys.argv[1])
 port = sys.argv[2]
 readonly = sys.argv[3]
+github_readonly = sys.argv[4]
 settings = {
     "PHONE_MCP_HOST": "127.0.0.1",
     "PHONE_MCP_PORT": port,
     "PHONE_MCP_AUTH": "1",
     "PHONE_MCP_READONLY": readonly,
-    "PHONE_MCP_GITHUB_READONLY": "1",
+    "PHONE_MCP_APPROVAL_REQUIRED": "0",
+    "PHONE_MCP_GITHUB_READONLY": github_readonly,
     "PHONE_MCP_ALLOW_ROOT": "0",
 }
 lines = path.read_text().splitlines() if path.exists() else []
@@ -285,9 +338,9 @@ PIDFILE="$RUNTIME/server.pid"
 CONFIG="$RUNTIME/config.env"
 [[ -f "$SERVER" && -f "$CONFIG" ]] || { echo "Zmux is not installed; run setup.sh first."; exit 1; }
 # The config file is the source of truth for this managed service.
-unset PHONE_MCP_HOST PHONE_MCP_PORT PHONE_MCP_AUTH PHONE_MCP_READONLY PHONE_MCP_GITHUB_READONLY PHONE_MCP_ALLOW_ROOT PHONE_MCP_TOKEN
+unset PHONE_MCP_HOST PHONE_MCP_PORT PHONE_MCP_AUTH PHONE_MCP_READONLY PHONE_MCP_APPROVAL_REQUIRED PHONE_MCP_APPROVAL_TIMEOUT PHONE_MCP_GITHUB_READONLY PHONE_MCP_ALLOW_ROOT PHONE_MCP_TOKEN
 PORT="$(sed -n 's/^PHONE_MCP_PORT=//p' "$CONFIG" | tail -n 1)"
-PORT="${PORT:-8001}"
+PORT="${PORT:-8002}"
 [[ "$PORT" =~ ^[0-9]{1,5}$ ]] || { echo "Invalid port in $CONFIG"; exit 1; }
 if [[ -f "$PIDFILE" ]]; then
   oldpid="$(cat "$PIDFILE" 2>/dev/null || true)"
@@ -316,7 +369,7 @@ except Exception:
 PY
     then
       echo "Zmux is running at http://127.0.0.1:$PORT/mcp (pid $pid)."
-      echo "Termux read/write mode is enabled unless read-only was selected. GitHub writes remain blocked; root is disabled; authentication is required."
+      echo "Termux read/write mode: $READONLY (0=enabled). GitHub read-only: $GITHUB_READONLY (0=writes enabled). Phone approval is disabled by default; root is disabled; authentication is required."
       exit 0
     fi
   fi
@@ -354,7 +407,7 @@ sed -i "s|\$HOME/.local/share/zmux|$RUNTIME|g" "$STOPPER"
 chmod 700 "$STARTER" "$STOPPER"
 
 if [[ "$START" == 1 ]]; then
-  say "Starting Zmux (local-only, authenticated, Termux-readonly=$READONLY)"
+  say "Starting Zmux (local-only, query-token authenticated, Termux-readonly=$READONLY, GitHub-readonly=$GITHUB_READONLY)"
   "$STARTER"
 else
   say "Installed without starting (--no-start)"
@@ -365,11 +418,11 @@ cat <<INFO
 Zmux installation complete.
 Runtime : $RUNTIME
 Config  : $CONFIG
-Token   : $RUNTIME/token (generated on first server start; keep private)
+Token   : $RUNTIME/token (private; never share)
 Logs    : $LOG
 Start   : $STARTER
 Stop    : $STOPPER
-Endpoint: http://127.0.0.1:$PORT/mcp
+Endpoint: http://127.0.0.1:$PORT/mcp?token=<token>
 
 Core stage: Termux shell and filesystem read/write are ready. Android ADB setup is optional and can wait until later. GitHub writes remain separately blocked.
 The installer did not modify ~/phone-mcp, create a public tunnel, or enable root.

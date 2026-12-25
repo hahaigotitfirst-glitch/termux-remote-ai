@@ -31,6 +31,19 @@ class InstallerPatchGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("exact 57-tool Termux-MCP inventory", result.stdout)
 
+    def test_installer_deploys_chrome_mcp_bridge_module(self):
+        source = SETUP.read_text(encoding="utf-8")
+        self.assertIn('"chrome_mcp.py"', source)
+        self.assertIn('"$STAGE/chrome_mcp.py"', source)
+        self.assertIn('"$CHROME_MODULE"', source)
+
+    def test_installer_deploys_memory_and_intelligence_integrations(self):
+        source = SETUP.read_text(encoding="utf-8")
+        self.assertIn('"memory_mcp.py"', source)
+        self.assertIn('"intelligence/intelligence_mcp.py"', source)
+        self.assertIn('"$STAGE/memory_mcp.py"', source)
+        self.assertIn('"$INTELLIGENCE_MODULE"', source)
+
     def test_gate_rejects_server_missing_a_required_patch(self):
         source = (ROOT / "server.py").read_text(encoding="utf-8")
         broken = source.replace('@tool("termux_exec",', '@tool("termux_exec_REMOVED",', 1)
