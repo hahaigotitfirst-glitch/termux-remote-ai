@@ -12,6 +12,7 @@ RUNTIME="${ZMUX_HOME:-$HOME/.local/share/zmux}"
 BIN_DIR="$HOME"
 SERVER="$RUNTIME/server.py"
 GITHUB_MODULE="$RUNTIME/github_mcp.py"
+COMPOSIO_MODULE="$RUNTIME/composio_mcp.py"
 CHROME_MODULE="$RUNTIME/chrome_mcp.py"
 MEMORY_MODULE="$RUNTIME/memory_mcp.py"
 INTELLIGENCE_MODULE="$RUNTIME/intelligence/intelligence_mcp.py"
@@ -116,7 +117,7 @@ if not token and token_path.is_file():
         raise SystemExit("GitHub token file permissions are too open; run chmod 600 ~/.config/zmux/github.token")
     token = token_path.read_text().strip()
 
-for filename in ("server.py", "github_mcp.py", "chrome_mcp.py", "memory_mcp.py", "intelligence/intelligence_mcp.py"):
+for filename in ("server.py", "github_mcp.py", "composio_mcp.py", "chrome_mcp.py", "memory_mcp.py", "intelligence/intelligence_mcp.py"):
     if token:
         url = f"https://api.github.com/repos/{repo}/contents/{filename}?ref={branch}"
         headers = {"Accept": "application/vnd.github.raw", "X-GitHub-Api-Version": "2022-11-28", "Authorization": f"Bearer {token}"}
@@ -142,23 +143,24 @@ for filename in ("server.py", "github_mcp.py", "chrome_mcp.py", "memory_mcp.py",
     except (URLError, TimeoutError) as exc:
         raise SystemExit(f"{filename}: network error ({type(exc).__name__})")
 PYDOWNLOAD
-python3 -m py_compile "$STAGE/server.py" "$STAGE/github_mcp.py" "$STAGE/chrome_mcp.py" "$STAGE/memory_mcp.py" "$STAGE/intelligence/intelligence_mcp.py" || die "Downloaded Python files failed compilation"
+python3 -m py_compile "$STAGE/server.py" "$STAGE/github_mcp.py" "$STAGE/composio_mcp.py" "$STAGE/chrome_mcp.py" "$STAGE/memory_mcp.py" "$STAGE/intelligence/intelligence_mcp.py" || die "Downloaded Python files failed compilation"
 
 # Termux-MCP patch integration gate. The repository server.py is the patched
 # implementation; do not silently install an upstream/unpatched server if a
 # required capability disappears from the release. This check runs before any
 # installed runtime file is replaced.
 say "Installing and verifying the integrated Termux-MCP patch set"
-python3 - "$STAGE/server.py" "$STAGE/github_mcp.py" <<'PYPATCH' || die "Termux-MCP patch verification failed; installed runtime was not replaced"
+python3 - "$STAGE/server.py" "$STAGE/github_mcp.py" "$STAGE/composio_mcp.py" <<'PYPATCH' || die "Termux-MCP patch verification failed; installed runtime was not replaced"
 import ast
 import sys
 from pathlib import Path
 
-server_path, github_path = map(Path, sys.argv[1:])
+server_path, github_path, composio_path = map(Path, sys.argv[1:])
 source = server_path.read_text(encoding="utf-8")
 github_source = github_path.read_text(encoding="utf-8")
 tree = ast.parse(source, filename=str(server_path))
 github_tree = ast.parse(github_source, filename=str(github_path))
+composio_tree = ast.parse(composio_path.read_text(encoding="utf-8"), filename=str(composio_path))
 
 tools = {}
 functions = set()
@@ -254,6 +256,11 @@ if "_register_intelligence_tools" not in source:
     wrong.append("native Intelligence Layer registration is missing")
 if "_register_github_tools" not in source or "github_mcp" not in source:
     missing_functions.append("server GitHub extension registration")
+if "_register_composio_tools" not in source or "composio_mcp" not in source:
+    missing_functions.append("server Composio extension registration")
+composio_functions = {n.name for n in ast.walk(composio_tree) if isinstance(n, ast.FunctionDef)}
+if "register" not in composio_functions:
+    missing_functions.append("composio_mcp.register")
 if 'method.upper() not in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")' not in github_source:
     wrong.append("GitHub extension must allow GET/HEAD/POST/PUT/PATCH/DELETE methods")
 github_functions = {n.name for n in ast.walk(github_tree) if isinstance(n, ast.FunctionDef)}
@@ -265,7 +272,7 @@ if missing or wrong or missing_functions:
     print("Missing patch functions:", ", ".join(missing_functions) or "none")
     raise SystemExit(1)
 print(f"Verified exact {len(expected_tools)}-tool Termux-MCP inventory plus optional Shizuku shell, and {len(required_functions)} required implementation functions.")
-print("Verified ADB device selection, binary screenshots, UI hierarchy/retries, app/device controls, read-only diagnostics, bounded UI actions, phone-side approval, collaboration authentication, root-disabled defaults, read-only enforcement, and GitHub extension registration.")
+print("Verified ADB device selection, binary screenshots, UI hierarchy/retries, app/device controls, read-only diagnostics, bounded UI actions, phone-side approval, collaboration authentication, root-disabled defaults, read-only enforcement, GitHub and Composio extension registration.")
 PYPATCH
 
 if [[ -f "$SERVER" ]]; then
@@ -273,6 +280,9 @@ if [[ -f "$SERVER" ]]; then
 fi
 if [[ -f "$GITHUB_MODULE" ]]; then
   cp -p "$GITHUB_MODULE" "$GITHUB_MODULE.backup.$(date +%Y%m%d-%H%M%S)"
+fi
+if [[ -f "$COMPOSIO_MODULE" ]]; then
+  cp -p "$COMPOSIO_MODULE" "$COMPOSIO_MODULE.backup.$(date +%Y%m%d-%H%M%S)"
 fi
 if [[ -f "$CHROME_MODULE" ]]; then
   cp -p "$CHROME_MODULE" "$CHROME_MODULE.backup.$(date +%Y%m%d-%H%M%S)"
@@ -286,6 +296,7 @@ if [[ -f "$INTELLIGENCE_MODULE" ]]; then
 fi
 install -m 600 "$STAGE/server.py" "$SERVER"
 install -m 600 "$STAGE/github_mcp.py" "$GITHUB_MODULE"
+install -m 600 "$STAGE/composio_mcp.py" "$COMPOSIO_MODULE"
 install -m 600 "$STAGE/chrome_mcp.py" "$CHROME_MODULE"
 install -m 600 "$STAGE/memory_mcp.py" "$MEMORY_MODULE"
 install -m 600 "$STAGE/intelligence/intelligence_mcp.py" "$INTELLIGENCE_MODULE"
