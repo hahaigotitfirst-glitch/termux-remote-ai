@@ -21,8 +21,8 @@ PIDFILE="$RUNTIME/server.pid"
 STARTER="$BIN_DIR/zmux-start.sh"
 STOPPER="$BIN_DIR/zmux-stop.sh"
 PORT="${ZMUX_PORT:-8002}"
-READONLY=1
-GITHUB_READONLY=1
+READONLY=""
+GITHUB_READONLY=""
 START=1
 
 say() { printf '\n==> %s\n' "$*"; }
@@ -299,19 +299,27 @@ path = Path(sys.argv[1])
 port = sys.argv[2]
 readonly = sys.argv[3]
 github_readonly = sys.argv[4]
+existing_lines = path.read_text().splitlines() if path.exists() else []
+existing = {}
+for line in existing_lines:
+    stripped = line.strip()
+    if stripped and not stripped.startswith("#") and "=" in stripped:
+        key, value = stripped.split("=", 1)
+        existing[key.strip()] = value.strip().strip('"').strip("'")
+
+# Keep local choices on routine updates; explicit installer flags take precedence.
 settings = {
     "PHONE_MCP_HOST": "127.0.0.1",
-    "PHONE_MCP_PORT": port,
+    "PHONE_MCP_PORT": port if port != "8002" or "PHONE_MCP_PORT" not in existing else existing["PHONE_MCP_PORT"],
     "PHONE_MCP_AUTH": "1",
-    "PHONE_MCP_READONLY": readonly,
+    "PHONE_MCP_READONLY": readonly or existing.get("PHONE_MCP_READONLY", "1"),
     "PHONE_MCP_APPROVAL_REQUIRED": "0",
-    "PHONE_MCP_GITHUB_READONLY": github_readonly,
+    "PHONE_MCP_GITHUB_READONLY": github_readonly or existing.get("PHONE_MCP_GITHUB_READONLY", "1"),
     "PHONE_MCP_ALLOW_ROOT": "0",
 }
-lines = path.read_text().splitlines() if path.exists() else []
 seen = set()
 out = []
-for line in lines:
+for line in existing_lines:
     stripped = line.strip()
     if stripped and not stripped.startswith("#") and "=" in stripped:
         key = stripped.split("=", 1)[0].strip()
@@ -339,9 +347,16 @@ CONFIG="$RUNTIME/config.env"
 [[ -f "$SERVER" && -f "$CONFIG" ]] || { echo "Zmux is not installed; run setup.sh first."; exit 1; }
 # The config file is the source of truth for this managed service.
 unset PHONE_MCP_HOST PHONE_MCP_PORT PHONE_MCP_AUTH PHONE_MCP_READONLY PHONE_MCP_APPROVAL_REQUIRED PHONE_MCP_APPROVAL_TIMEOUT PHONE_MCP_GITHUB_READONLY PHONE_MCP_ALLOW_ROOT PHONE_MCP_TOKEN
-PORT="$(sed -n 's/^PHONE_MCP_PORT=//p' "$CONFIG" | tail -n 1)"
+config_value() { sed -n "s/^$1=//p" "$CONFIG" | tail -n 1; }
+PORT="$(config_value PHONE_MCP_PORT)"
+READONLY="$(config_value PHONE_MCP_READONLY)"
+GITHUB_READONLY="$(config_value PHONE_MCP_GITHUB_READONLY)"
 PORT="${PORT:-8002}"
-[[ "$PORT" =~ ^[0-9]{1,5}$ ]] || { echo "Invalid port in $CONFIG"; exit 1; }
+READONLY="${READONLY:-1}"
+GITHUB_READONLY="${GITHUB_READONLY:-1}"
+[[ "$PORT" =~ ^[0-9]{1,5}$ ]] && ((PORT >= 1 && PORT <= 65535)) || { echo "Invalid port in $CONFIG"; exit 1; }
+[[ "$READONLY" == 0 || "$READONLY" == 1 ]] || { echo "Invalid PHONE_MCP_READONLY in $CONFIG"; exit 1; }
+[[ "$GITHUB_READONLY" == 0 || "$GITHUB_READONLY" == 1 ]] || { echo "Invalid PHONE_MCP_GITHUB_READONLY in $CONFIG"; exit 1; }
 if [[ -f "$PIDFILE" ]]; then
   oldpid="$(cat "$PIDFILE" 2>/dev/null || true)"
   if [[ "$oldpid" =~ ^[0-9]+$ ]] && kill -0 "$oldpid" 2>/dev/null; then
