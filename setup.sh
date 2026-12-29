@@ -103,8 +103,17 @@ case "${PREFIX:-}" in
 esac
 
 [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && ((PORT >= 1 && PORT <= 65535)) || die "Invalid port: $PORT"
-command -v python3 >/dev/null 2>&1 || die "Python 3 is required. Install it with: pkg install python"
-command -v curl >/dev/null 2>&1 || die "curl is required by the service launcher. Install it with: pkg install curl"
+# Install mandatory Termux packages when absent; optional integrations stay opt-in.
+missing_packages=()
+command -v python3 >/dev/null 2>&1 || missing_packages+=(python)
+command -v curl >/dev/null 2>&1 || missing_packages+=(curl)
+if (("${#missing_packages[@]}")); then
+  command -v pkg >/dev/null 2>&1 || die "Missing required tools (${missing_packages[*]}) and Termux pkg is unavailable."
+  say "Installing required Termux packages: ${missing_packages[*]}"
+  pkg install -y "${missing_packages[@]}" || die "Could not install required packages: ${missing_packages[*]}"
+fi
+command -v python3 >/dev/null 2>&1 || die "Python 3 is still unavailable after package installation."
+command -v curl >/dev/null 2>&1 || die "curl is still unavailable after package installation."
 read_config_value() { [[ -f "$CONFIG" ]] && sed -n "s/^$1=//p" "$CONFIG" | tail -n 1 || true; }
 ZROK_ENABLED="${ZROK_ENABLED:-$(read_config_value ZMUX_ZROK_ENABLED)}"
 ZROK_ENABLED="${ZROK_ENABLED:-0}"
