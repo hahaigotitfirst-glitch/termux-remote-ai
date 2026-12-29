@@ -378,6 +378,10 @@ path.write_text("\n".join(out) + "\n")
 path.chmod(0o600)
 PY
 
+# Report and use the effective preserved port, not merely the CLI default.
+PORT="$(read_config_value PHONE_MCP_PORT)"
+PORT="${PORT:-8002}"
+
 cat > "$STARTER" <<'START'
 #!/data/data/com.termux/files/usr/bin/bash
 set -Eeuo pipefail
