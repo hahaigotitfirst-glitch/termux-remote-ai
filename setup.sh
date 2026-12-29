@@ -21,9 +21,15 @@ PIDFILE="$RUNTIME/server.pid"
 STARTER="$BIN_DIR/zmux-start.sh"
 STOPPER="$BIN_DIR/zmux-stop.sh"
 PORT="${ZMUX_PORT:-8002}"
+PORT_WAS_SET=0
+[[ -n "${ZMUX_PORT:-}" ]] && PORT_WAS_SET=1
 READONLY=""
 GITHUB_READONLY=""
+ZROK_ENABLED="${ZMUX_ZROK_ENABLED:-}"
+ZROK_NAME="${ZMUX_ZROK_NAME:-}"
 START=1
+TUNNEL_STARTER="$BIN_DIR/zmux-tunnel-start.sh"
+TUNNEL_STOPPER="$BIN_DIR/zmux-tunnel-stop.sh"
 
 say() { printf '\n==> %s\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
@@ -45,11 +51,20 @@ while (($#)); do
     --readonly) READONLY=1 ;;
     --enable-github-writes) GITHUB_READONLY=0 ;;
     --github-readonly) GITHUB_READONLY=1 ;;
+    --enable-zrok) ZROK_ENABLED=1 ;;
+    --disable-zrok) ZROK_ENABLED=0 ;;
+    --zrok-name)
+      shift
+      (($#)) || die "--zrok-name requires an existing public zrok name"
+      ZROK_NAME="$1"
+      ZROK_ENABLED=1
+      ;;
     --no-start) START=0 ;;
     --port)
       shift
       (($#)) || die "--port requires a number"
       PORT="$1"
+      PORT_WAS_SET=1
       ;;
     -h|--help)
       cat <<'HELP'
@@ -62,12 +77,15 @@ Options:
   --enable-control  Explicitly enable Termux shell/run and write tools.
   --enable-github-writes  Enable GitHub mutation tools (phone approval is disabled by default).
   --github-readonly Keep GitHub mutation tools disabled (the default).
-  --no-start        Install/update files without starting the server.
+  --enable-zrok     Enable optional zrok2 public tunnel (requires an existing public name).
+  --disable-zrok    Disable automatic zrok tunnel startup.
+  --zrok-name NAME  Use an existing public zrok2 name; also enables the tunnel.
+  --no-start        Install/update files without starting the server or tunnel.
   --port PORT       Local HTTP port (default: 8002).
   -h, --help        Show this help.
 
 Defaults: read-only ON, phone approval OFF, GitHub writes OFF, query-token authentication ON,
-root execution OFF, and listener bound to 127.0.0.1. No public tunnel is created.
+root execution OFF, and listener bound to 127.0.0.1. A public tunnel is opt-in.
 Installs under ~/.local/share/zmux and does not modify ~/phone-mcp.
 HELP
       exit 0
@@ -87,6 +105,16 @@ esac
 [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && ((PORT >= 1 && PORT <= 65535)) || die "Invalid port: $PORT"
 command -v python3 >/dev/null 2>&1 || die "Python 3 is required. Install it with: pkg install python"
 command -v curl >/dev/null 2>&1 || die "curl is required by the service launcher. Install it with: pkg install curl"
+read_config_value() { [[ -f "$CONFIG" ]] && sed -n "s/^$1=//p" "$CONFIG" | tail -n 1 || true; }
+ZROK_ENABLED="${ZROK_ENABLED:-$(read_config_value ZMUX_ZROK_ENABLED)}"
+ZROK_ENABLED="${ZROK_ENABLED:-0}"
+ZROK_NAME="${ZROK_NAME:-$(read_config_value ZMUX_ZROK_NAME)}"
+[[ "$ZROK_ENABLED" == 0 || "$ZROK_ENABLED" == 1 ]] || die "ZMUX_ZROK_ENABLED must be 0 or 1"
+if [[ "$ZROK_ENABLED" == 1 ]]; then
+  [[ "$ZROK_NAME" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]] || die "zrok is enabled but no valid --zrok-name was supplied."
+  command -v zrok2 >/dev/null 2>&1 || die "zrok2 is enabled but not installed. Install and enable zrok2 first, or use --disable-zrok."
+  zrok2 share public --help 2>&1 | grep -q -- '--name-selection' || die "Installed zrok2 lacks --name-selection; update zrok2 or disable zrok integration."
+fi
 if ! python3 -c 'import flask' >/dev/null 2>&1; then
   say "Installing the lightweight Flask dependency"
   python3 -m pip --version >/dev/null 2>&1 || pkg install -y python-pip
@@ -291,14 +319,17 @@ install -m 600 "$STAGE/memory_mcp.py" "$MEMORY_MODULE"
 install -m 600 "$STAGE/intelligence/intelligence_mcp.py" "$INTELLIGENCE_MODULE"
 
 say "Writing secure configuration"
-python3 - "$CONFIG" "$PORT" "$READONLY" "$GITHUB_READONLY" <<'PY'
+python3 - "$CONFIG" "$PORT" "$PORT_WAS_SET" "$READONLY" "$GITHUB_READONLY" "$ZROK_ENABLED" "$ZROK_NAME" <<'PY'
 from pathlib import Path
 import sys
 
 path = Path(sys.argv[1])
 port = sys.argv[2]
-readonly = sys.argv[3]
-github_readonly = sys.argv[4]
+port_was_set = sys.argv[3] == "1"
+readonly = sys.argv[4]
+github_readonly = sys.argv[5]
+zrok_enabled = sys.argv[6]
+zrok_name = sys.argv[7]
 existing_lines = path.read_text().splitlines() if path.exists() else []
 existing = {}
 for line in existing_lines:
@@ -310,12 +341,14 @@ for line in existing_lines:
 # Keep local choices on routine updates; explicit installer flags take precedence.
 settings = {
     "PHONE_MCP_HOST": "127.0.0.1",
-    "PHONE_MCP_PORT": port if port != "8002" or "PHONE_MCP_PORT" not in existing else existing["PHONE_MCP_PORT"],
+    "PHONE_MCP_PORT": port if port_was_set or "PHONE_MCP_PORT" not in existing else existing["PHONE_MCP_PORT"],
     "PHONE_MCP_AUTH": "1",
     "PHONE_MCP_READONLY": readonly or existing.get("PHONE_MCP_READONLY", "1"),
     "PHONE_MCP_APPROVAL_REQUIRED": "0",
     "PHONE_MCP_GITHUB_READONLY": github_readonly or existing.get("PHONE_MCP_GITHUB_READONLY", "1"),
     "PHONE_MCP_ALLOW_ROOT": "0",
+    "ZMUX_ZROK_ENABLED": zrok_enabled if zrok_enabled else existing.get("ZMUX_ZROK_ENABLED", "0"),
+    "ZMUX_ZROK_NAME": zrok_name if zrok_name else existing.get("ZMUX_ZROK_NAME", ""),
 }
 seen = set()
 out = []
@@ -421,9 +454,100 @@ STOP
 sed -i "s|\$HOME/.local/share/zmux|$RUNTIME|g" "$STOPPER"
 chmod 700 "$STARTER" "$STOPPER"
 
+cat > "$TUNNEL_STARTER" <<'ZROKSTART'
+#!/data/data/com.termux/files/usr/bin/bash
+set -Eeuo pipefail
+RUNTIME="$HOME/.local/share/zmux"
+CONFIG="$RUNTIME/config.env"
+PIDFILE="$RUNTIME/zrok-share.pid"
+LOG="$RUNTIME/zrok-share.log"
+[[ -f "$CONFIG" ]] || { echo "Zmux config not found: $CONFIG"; exit 1; }
+config_value() { sed -n "s/^$1=//p" "$CONFIG" | tail -n 1; }
+ENABLED="$(config_value ZMUX_ZROK_ENABLED)"
+NAME="$(config_value ZMUX_ZROK_NAME)"
+PORT="$(config_value PHONE_MCP_PORT)"
+ENABLED="${ENABLED:-0}"
+PORT="${PORT:-8002}"
+[[ "$ENABLED" == 1 ]] || { echo "zrok integration is disabled; configure it with setup.sh --enable-zrok --zrok-name NAME."; exit 1; }
+[[ "$NAME" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]] || { echo "Invalid or missing ZMUX_ZROK_NAME."; exit 1; }
+command -v zrok2 >/dev/null 2>&1 || { echo "zrok2 is not installed."; exit 1; }
+curl -fsS --max-time 4 "http://127.0.0.1:$PORT/health" -o /dev/null || { echo "Zmux is not healthy on 127.0.0.1:$PORT; start Zmux first."; exit 1; }
+if [[ -f "$PIDFILE" ]]; then
+  oldpid="$(cat "$PIDFILE" 2>/dev/null || true)"
+  if [[ "$oldpid" =~ ^[0-9]+$ ]] && kill -0 "$oldpid" 2>/dev/null; then
+    args="$(ps -p "$oldpid" -o args= 2>/dev/null || true)"
+    if [[ "$args" == *"zrok2 share public"* && "$args" == *"127.0.0.1:$PORT"* ]]; then echo "Managed zrok share already running (pid $oldpid)."; exit 0; fi
+  fi
+  rm -f "$PIDFILE"
+fi
+TARGET="http://127.0.0.1:$PORT"
+URL="https://$NAME.shares.zrok.io"
+nohup zrok2 share public "$TARGET" --headless --force-local --name-selection "public:$NAME" >> "$LOG" 2>&1 </dev/null &
+pid=$!
+printf '%s\n' "$pid" > "$PIDFILE"
+chmod 600 "$PIDFILE"
+for _ in {1..30}; do
+  if ! kill -0 "$pid" 2>/dev/null; then
+    rm -f "$PIDFILE"
+    echo "zrok2 share exited unexpectedly. Recent log:"
+    tail -n 40 "$LOG" 2>/dev/null || true
+    exit 1
+  fi
+  if curl -fsS --max-time 3 "$URL/health" -o "$RUNTIME/zrok-health.json" 2>/dev/null &&
+     python3 - "$RUNTIME/zrok-health.json" <<'PYHEALTH'
+import json,sys
+try:
+    d=json.load(open(sys.argv[1], encoding="utf-8"))
+    raise SystemExit(0 if d.get("server",{}).get("name") == "zmux" and d.get("ok") else 1)
+except Exception:
+    raise SystemExit(1)
+PYHEALTH
+  then
+    echo "zrok tunnel verified: $URL"
+    echo "MCP endpoint: $URL/mcp?token=<your-private-token>"
+    echo "Keep the complete tokenized URL secret."
+    exit 0
+  fi
+  sleep 1
+done
+echo "zrok2 process is running (pid $pid), but public /health verification timed out."
+echo "Expected URL: $URL"
+echo "Check logs: $LOG"
+exit 1
+ZROKSTART
+sed -i "s|\$HOME/.local/share/zmux|$RUNTIME|g" "$TUNNEL_STARTER"
+
+cat > "$TUNNEL_STOPPER" <<'ZROKSTOP'
+#!/data/data/com.termux/files/usr/bin/bash
+set -u
+RUNTIME="$HOME/.local/share/zmux"
+PIDFILE="$RUNTIME/zrok-share.pid"
+if [[ ! -f "$PIDFILE" ]]; then echo "No managed zrok share PID file."; exit 0; fi
+pid="$(cat "$PIDFILE" 2>/dev/null || true)"
+if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+  args="$(ps -p "$pid" -o args= 2>/dev/null || true)"
+  if [[ "$args" == *"zrok2 share public"* ]]; then
+    kill "$pid" 2>/dev/null || true
+    for _ in {1..10}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+    if kill -0 "$pid" 2>/dev/null; then echo "zrok2 is still stopping (pid $pid)."; exit 1; fi
+    echo "Stopped managed zrok share (pid $pid)."
+  else
+    echo "PID does not match a zrok2 public share; leaving process untouched."
+    exit 1
+  fi
+fi
+rm -f "$PIDFILE"
+ZROKSTOP
+sed -i "s|\$HOME/.local/share/zmux|$RUNTIME|g" "$TUNNEL_STOPPER"
+chmod 700 "$TUNNEL_STARTER" "$TUNNEL_STOPPER"
+
 if [[ "$START" == 1 ]]; then
   say "Starting Zmux (local-only, query-token authenticated, Termux-readonly=$READONLY, GitHub-readonly=$GITHUB_READONLY)"
   "$STARTER"
+  if [[ "$ZROK_ENABLED" == 1 ]]; then
+    say "Starting the configured zrok2 public share"
+    "$TUNNEL_STARTER"
+  fi
 else
   say "Installed without starting (--no-start)"
 fi
@@ -437,8 +561,10 @@ Token   : $RUNTIME/token (private; never share)
 Logs    : $LOG
 Start   : $STARTER
 Stop    : $STOPPER
+Tunnel  : $TUNNEL_STARTER (optional; requires zrok2 and an existing public name)
+Stop tunnel: $TUNNEL_STOPPER
 Endpoint: http://127.0.0.1:$PORT/mcp?token=<token>
 
 Core stage: Termux shell and filesystem read/write are ready. Android ADB setup is optional and can wait until later. GitHub writes remain separately blocked.
-The installer did not modify ~/phone-mcp, create a public tunnel, or enable root.
+The installer does not modify ~/phone-mcp or enable root. A public zrok2 tunnel is created only when ZMUX_ZROK_ENABLED=1 (or --enable-zrok/--zrok-name is supplied).
 INFO
