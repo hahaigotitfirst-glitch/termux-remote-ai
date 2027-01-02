@@ -60,7 +60,7 @@ The default installation is read-only. After reviewing the security implications
 
     bash setup.sh --enable-control
 
-Phone-side approval is disabled by default. GitHub mutations are separately disabled by default; add `--enable-github-writes` to enable the GitHub write tools. The installer downloads `server.py`, `github_mcp.py`, `chrome_mcp.py`, `memory_mcp.py`, and `intelligence/intelligence_mcp.py`, verifies the implementation before replacing runtime files, installs under ~/.local/share/zmux, creates ~/zmux-start.sh and ~/zmux-stop.sh, binds to 127.0.0.1:8002 by default, requires a query token for the main MCP endpoint, and leaves root disabled. The MCP client endpoint must include `?token=<private-token>`; keep the complete URL secret. The token is stored at `~/.local/share/zmux/token` and must never be pasted into chat or committed. The main MCP endpoint does not use browser pairing, a one-time MCP code, OAuth, or a session cookie. Configure the MCP client with the private query-token URL. The installer also installs the Chrome, Memory, and Intelligence integration modules. Shizuku and Skillet are optional external backends and are not installed automatically.
+Phone-side approval is disabled by default. GitHub mutations are separately disabled by default; add `--enable-github-writes` to enable the GitHub write tools. The installer downloads `server.py`, `github_mcp.py`, `composio_mcp.py`, `chrome_mcp.py`, `memory_mcp.py`, and `intelligence/intelligence_mcp.py`, verifies the implementation before replacing runtime files, installs under ~/.local/share/zmux, creates ~/zmux-start.sh and ~/zmux-stop.sh, binds to 127.0.0.1:8002 by default, requires a query token for the main MCP endpoint, and leaves root disabled. The MCP client endpoint must include `?token=<private-token>`; keep the complete URL secret. The token is stored at `~/.local/share/zmux/token` and must never be pasted into chat or committed. The main MCP endpoint does not use browser pairing, a one-time MCP code, OAuth, or a session cookie. Configure the MCP client with the private query-token URL. The installer also installs the Chrome, Memory, and Intelligence integration modules. Shizuku and Skillet are optional external backends and are not installed automatically.
 
 Use --no-start to install without starting the server, or add --port 8010 to choose another local port. Android controls are optional later: install android-tools, then pair/connect ADB only when you are ready to use phone-control tools.
 
@@ -87,3 +87,21 @@ The Chrome debugging endpoint remains bound to localhost and must not be exposed
 ### Screenshot implementation note
 
 The 57-tool Termux-MCP core captures screenshots with binary `adb exec-out screencap -p` and can optionally optimize large images when FFmpeg or Netpbm tools are installed. Chrome DevTools screenshots are a separate browser-page capture path supplied by the official Chrome DevTools MCP server.
+
+
+## Optional Composio gateway
+
+The optional Composio extension exposes a small, stable MCP surface for live tool discovery, schema lookup, and execution. It does **not** preload hundreds of third-party tools into every MCP listing. Search the live Composio catalogue, inspect a tool's schema, then execute it by its exact slug. The extension uses Python's standard library and Composio REST API v3; it adds no Python SDK or compiled dependency to Termux.
+
+Configure these entries in `~/.local/share/zmux/config.env` (keep the file mode at `600`):
+
+```ini
+COMPOSIO_API_KEY=<your Composio project API key>
+COMPOSIO_CONNECTED_ACCOUNTS={"github":"<connected-account-id>","roblox":"<connected-account-id>"}
+```
+
+Get the project API key from Composio Dashboard → Settings → API Keys. The Composio OAuth connection and the project API key are separate: authorizing GitHub/Roblox does not itself give Zmux the project API key. `COMPOSIO_CONNECTED_ACCOUNTS` maps toolkit slugs to the corresponding connected-account IDs. Add a mapping only after that toolkit's account is Active in Composio. Never put the API key in source control, chat, shell command arguments, or logs.
+
+The MCP surface includes `composio_status`, `composio_search_tools`, `composio_get_tool_schema`, `composio_execute_read_tool`, and `composio_execute_tool`. Read execution is allowed in Zmux read-only mode only when Composio marks the tool read-only (or its exact slug is explicitly listed in `COMPOSIO_READONLY_TOOLS`). Mutating execution is separately gated: Zmux must be in write mode and `COMPOSIO_ALLOW_WRITES=1`; if phone approval is enabled, the normal approval gate also applies. Keep writes disabled unless deliberately needed.
+
+After adding or changing credentials, restart Zmux and refresh the MCP tool list. The gateway reports whether the API key is configured without ever returning its value.
